@@ -13,7 +13,7 @@
   --hatch-strong: rgba(42, 41, 38, .18);
   --grain-opacity: .42;
   --grain-blend: multiply;
-  --font: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "楷体", serif;
+  --font: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "楷体", "Segoe UI Emoji", "Segoe UI Symbol", serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   --ease: cubic-bezier(.2, .7, .2, 1);
   --side: 236px;
@@ -286,6 +286,57 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .msg .body b { font-weight: 700; }
 .msg .body code { font-family: var(--mono); font-size: .9em; padding: 0 4px; background: var(--hatch); border-radius: 3px; }
+
+/* AI 回复的格式（md.js）：铅笔风，不用彩色块 */
+.msg .body { overflow-wrap: anywhere; }
+.msg .body > :first-child { margin-top: 0; }
+.msg .body > :last-child { margin-bottom: 0; }
+.md-p { margin: 0 0 .6em; }
+.md-h { margin: .9em 0 .4em; font-weight: 700; line-height: 1.4; }
+.md-h1 { font-size: 1.3em; } .md-h2 { font-size: 1.18em; } .md-h3 { font-size: 1.08em; }
+.md-h4, .md-h5, .md-h6 { font-size: 1em; color: var(--ink-2); }
+.md-h1, .md-h2 { padding-bottom: 2px; border-bottom: 1px dashed var(--hatch-strong); }
+.md-list { margin: 0 0 .6em; padding-left: 1.5em; }
+.md-list .md-list { margin: .2em 0; }
+.md-list li { margin: .15em 0; }
+.md-list li::marker { color: var(--ink-3); }
+.md-list li:has(> .md-check) { list-style: none; margin-left: -1.1em; }
+.md-check { display: inline-block; width: .9em; height: .9em; margin-right: .4em; vertical-align: -.1em;
+  border: 1.5px solid var(--ink-2); border-radius: 2px; }
+.md-check.on { background: linear-gradient(135deg, transparent 42%, var(--ink-2) 42% 58%, transparent 58%); }
+.md-quote { margin: 0 0 .6em; padding: .1em 0 .1em .9em; border-left: 3px solid var(--hatch-strong); color: var(--ink-2); }
+.md-hr { border: 0; border-top: 1px dashed var(--ink-3); margin: .9em 0; }
+.md-a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+.md-pic { font-size: .85em; margin-right: .3em; padding: 0 4px; border: 1px solid var(--hatch-strong); border-radius: 3px; color: var(--ink-3); }
+.md-code { margin: 0 0 .7em; border: 1px solid var(--hatch-strong); border-radius: 5px; background: var(--hatch); overflow: hidden; }
+.md-code-bar { display: flex; justify-content: space-between; align-items: center; padding: 2px 6px 2px 10px;
+  font-size: 12px; color: var(--ink-3); border-bottom: 1px dashed var(--hatch-strong); }
+.md-copy { font: inherit; font-size: 12px; color: var(--ink-2); background: none; border: 0; padding: 2px 6px; cursor: pointer; border-radius: 3px; }
+.md-copy:hover { background: var(--hatch); }
+.md-code pre { margin: 0; padding: 8px 10px; overflow-x: auto; font-family: var(--mono); font-size: 13px; line-height: 1.55; white-space: pre; }
+.msg .body .md-code code { padding: 0; background: none; font-size: inherit; }
+.md-table { margin: 0 0 .7em; overflow-x: auto; }
+.md-table table { border-collapse: collapse; font-size: .95em; }
+.md-table th, .md-table td { border: 1px solid var(--hatch-strong); padding: 4px 10px; text-align: left; vertical-align: top; }
+.md-table th { font-weight: 700; background: var(--hatch); }
+
+/* 聊天里的图片 */
+.msg-imgs { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 6px; position: relative; z-index: 1; }   /* 盖在「我」那条的斜线底纹上面 */
+.msg-img { padding: 0; border: 1px solid var(--hatch-strong); border-radius: 4px; background: var(--hatch); cursor: zoom-in; overflow: hidden; line-height: 0; }
+.msg-img img { display: block; max-width: 240px; max-height: 200px; min-width: 60px; min-height: 60px; object-fit: cover; }
+.msg-img.gone { cursor: default; width: 120px; height: 80px; }
+.msg-img.gone img { display: none; }
+.msg-img.gone::after { content: "×"; display: grid; place-items: center; height: 100%; color: var(--ink-3); font-size: 22px; line-height: 1; }
+.img-view { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px;
+  background: rgba(20, 19, 17, .72); cursor: zoom-out; }
+.img-view img { max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); border-radius: 4px; box-shadow: 0 10px 40px rgba(0, 0, 0, .4); }
+.attach-row { display: flex; gap: 10px; flex-wrap: wrap; padding-top: 10px; }
+.attach-row[hidden] { display: none; }
+.attach-item { position: relative; line-height: 0; }
+.attach-item img { width: 64px; height: 64px; object-fit: cover; border-radius: 4px; border: 1px solid var(--hatch-strong); }
+.attach-item button { position: absolute; top: -7px; right: -7px; width: 20px; height: 20px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--ink-3); background: var(--paper); color: var(--ink-2); font-size: 14px; line-height: 1; cursor: pointer; }
+.compose .attach-btn { padding-left: 12px; padding-right: 12px; }
 
 .compose { display: flex; gap: 12px; align-items: flex-end; padding-top: 12px; }
 .compose .input-wrap { flex: 1; }

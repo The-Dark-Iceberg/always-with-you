@@ -1,0 +1,228 @@
+"""聊天的格式显示（ui/js/md.js）和发图片（chat.py / webapi.py）。"""
+
+import base64
+import contextlib
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from awy import chat
+
+MD_JS = Path(__file__).resolve().parents[1] / "ui" / "js" / "md.js"
+JPEG = b"\xff\xd8\xff\xe0" + b"fake-jpeg-body" * 20
+DATA_URL = "data:image/jpeg;base64," + base64.b64encode(JPEG).decode("ascii")
+
+
+# ---- Markdown 显示：用 Node 跑 md.js -------------------------------------------------------------
+def md(*texts: str) -> list[str]:
+    code = ("globalThis.window = globalThis;" + MD_JS.read_text(encoding="utf-8") +
+            ";process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(function (s) { return MD.render(s); })));")
+    r = subprocess.run(["node", "-e", code, json.dumps(texts)], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+need_node = pytest.mark.skipif(shutil.which("node") is None, reason="没装 Node，跳过")
+
+
+@need_node
+def test_markdown_blocks():
+    h, lst, code, tbl, quote = md("## 标题\n正文 **加粗** *斜体* ~~划掉~~ `x<y`",
+                                  "- 一\n  - 一点一\n- 二\n\n1. 甲\n2. 乙\n- [x] 做完了",
+                                  "```python\nprint('<b>')\n```",
+                                  "| 名字 | 数量 |\n|:--|--:|\n| 苹果 | 3 |",
+                                  "> 引用一行\n> 第二行")
+    assert '<p class="md-h md-h2">标题</p>' in h
+    assert "<b>加粗</b>" in h and "<i>斜体</i>" in h and "<s>划掉</s>" in h and "<code>x&lt;y</code>" in h
+    assert lst.count("<ul") == 3 and "<ol" in lst and lst.count("<li>") == 6 and "md-check on" in lst
+    assert "<ul class=\"md-list\"><li>一<ul class=\"md-list\"><li>一点一</li></ul></li><li>二</li></ul>" in lst
+    assert "print(&#39;&lt;b&gt;&#39;)" in code and "md-copy" in code and "<span>python</span>" in code
+    assert "<th style=\"text-align:left\">名字</th>" in tbl and "<td style=\"text-align:right\">3</td>" in tbl
+    assert quote.startswith('<blockquote class="md-quote">') and "引用一行<br>第二行" in quote
+
+
+@need_node
+def test_markdown_is_safe():
+    """AI 回复里的 HTML 一律当文字；只认 http/https/mailto 链接；网络图片不自动加载。"""
+    xss, js_link, img, ok_link, snake, unclosed = md(
+        '<img src=x onerror=alert(1)><script>alert(1)</script>',
+        "[点我](javascript:alert(1))",
+        "![猫](https://example.com/cat.png)",
+        "看 [文档](https://example.com/a_b?x=1&y=2) 和 https://example.com/c。",
+        "变量 snake_case_name 不该变斜体",
+        "```\n还没收完的代码 <b>")
+    assert "<img" not in xss and "<script" not in xss and "&lt;script&gt;" in xss
+    assert "href" not in js_link and "javascript:alert(1)" in js_link
+    assert "<img" not in img and 'href="https://example.com/cat.png"' in img
+    assert 'href="https://example.com/a_b?x=1&amp;y=2"' in ok_link and 'target="_blank"' in ok_link and 'rel="noopener noreferrer"' in ok_link
+    assert 'href="https://example.com/c"' in ok_link and "c。</a>" not in ok_link   # 中文句号不算进网址
+    assert "<i>" not in snake
+    assert "<pre><code>还没收完的代码 &lt;b&gt;</code></pre>" in unclosed
+
+
+# ---- 图片：校验、保存、读回 ------------------------------------------------------------------------
+def test_decode_images_checks_everything():
+    assert chat.decode_images(None) == [] and chat.decode_images([DATA_URL]) == [JPEG]
+    bad = [
+        "x",                                                       # 不是列表
+        [DATA_URL] * (chat.MAX_CHAT_IMAGES + 1),                   # 太多
+        ["data:image/png;base64,iVBORw0KGgo="],                    # 不是 JPEG
+        ["data:image/jpeg;base64,!!!"],                            # 数据坏了
+        ["data:image/jpeg;base64," + base64.b64encode(b"GIF89a").decode()],                         # 头不对
+        ["data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8" + b"0" * chat.MAX_IMAGE_BYTES).decode()],  # 太大
+    ]
+    for items in bad:
+        with pytest.raises(chat.ImageError):
+            chat.decode_images(items)
+
+
+def test_save_and_find_images(data_dir):
+    refs = chat.save_images([JPEG, JPEG])
+    assert refs[0] == refs[1] and chat.IMAGE_REF.fullmatch(refs[0])          # 同一张图只存一份
+    assert chat.image_file(refs[0]).read_bytes() == JPEG
+    for evil in ("../config.json", "2026-12-01/../../config.json", "2026-12-01/abc.jpg", "2026-12-01/" + "0" * 16 + ".png"):
+        assert chat.image_file(evil) is None
+    assert chat.image_file("2000-01-01/" + "0" * 16 + ".jpg") is None         # 格式对但文件不在
+
+
+def test_history_keeps_image_refs_and_drops_bad_ones(data_dir):
+    chat.append_history("me", "看这张", "deepseek", images=chat.save_images([JPEG]))
+    chat.append_history("me", "", "deepseek", images=chat.save_images([JPEG]))   # 只发图不打字
+    f = next((data_dir / "chats").glob("*.jsonl"))
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": "2026-12-01T10:00:00+08:00", "role": "me", "text": "坏引用",
+                             "images": ["../x.jpg", 3]}, ensure_ascii=False) + "\n")
+    items = chat.load_page()["items"]
+    assert [len(i.get("images", [])) for i in items] == [1, 1, 0]
+    assert "images" not in items[2] and items[2]["text"] == "坏引用"             # 只去掉坏的图片，话还留着
+
+
+def test_episode_mentions_images(data_dir):
+    from datetime import datetime, timedelta
+    from awy import clock
+    chat.append_history("me", "这是我的猫", "deepseek", images=chat.save_images([JPEG]))
+    now = clock.now()
+    recs = chat.load_range(now - timedelta(minutes=5), now + timedelta(minutes=5))
+    text = chat.render_chat_episode(recs, now - timedelta(minutes=5), now)
+    assert "这是我的猫 （附了 1 张图片）" in text and "base64" not in text
+
+
+# ---- 发给大脑 -------------------------------------------------------------------------------------
+class _FakeResp:
+    status_code = 200
+    headers = {"content-type": "application/json"}
+
+    def read(self):
+        return json.dumps({"choices": [{"message": {"content": "看到了"}}]}).encode()
+
+
+class _FakeClient:
+    sent: list = []
+
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    @contextlib.contextmanager
+    def stream(self, method, url, headers=None, json=None):
+        _FakeClient.sent.append(json)
+        yield _FakeResp()
+
+
+def test_deepseek_sends_images_with_vision_model(monkeypatch, store):
+    from awy.config import Settings
+    from awy.ops import ReadOps
+    monkeypatch.setattr(chat.vault, "unprotect", lambda s: "k")
+    monkeypatch.setattr(chat.httpx, "Client", _FakeClient)
+    _FakeClient.sent = []
+    s = Settings(deepseek_api_key_protected="x")
+    brain = chat.DeepSeekBrain(ReadOps(store, s), s)
+    hist = [{"role": "me", "text": "昨天那张", "images": ["2026-12-01/" + "a" * 16 + ".jpg"]}, {"role": "ai", "text": "嗯"}]
+    out = [e for e in brain.reply("", hist, [JPEG]) if e["type"] == "delta"]
+    assert out == [{"type": "delta", "text": "看到了"}]
+    body = _FakeClient.sent[0]
+    assert body["model"] == "deepseek-flash"
+    assert body["messages"][1]["content"] == "昨天那张\n（附了 1 张图片）"      # 以前的图只注明，不再发
+    last = body["messages"][-1]["content"]
+    assert last[0] == {"type": "text", "text": chat.IMAGE_ONLY_PROMPT}
+    assert last[1]["image_url"]["url"] == DATA_URL
+    list(brain.reply("你好", [], None))                                        # 不带图：还是原来的模型和纯文字
+    assert _FakeClient.sent[1]["model"] == s.deepseek_model and _FakeClient.sent[1]["messages"][-1]["content"] == "你好"
+
+
+def _acp(monkeypatch, images_ok):
+    from awy.config import Settings
+    brain = chat.AcpBrain.__new__(chat.AcpBrain)
+    brain.settings, brain.ops, brain.session, brain._ctx_at = Settings(), None, "s1", 1e18
+    brain.images_ok = images_ok
+    import threading
+    brain._lock = threading.Lock()
+    sent = []
+    monkeypatch.setattr(brain, "_ensure_session", lambda: None)
+    monkeypatch.setattr(brain, "_apply_model", lambda: None)
+    monkeypatch.setattr(brain, "_request", lambda method, params, timeout, on_event=None: sent.append(params) or {"result": {}})
+    return brain, sent
+
+
+def test_antigravity_image_blocks(monkeypatch):
+    brain, sent = _acp(monkeypatch, True)
+    assert not [e for e in brain.reply("看看", [], [JPEG]) if e["type"] == "error"]
+    assert sent[0]["prompt"] == [{"type": "text", "text": "看看"},
+                                 {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(JPEG).decode()}]
+
+
+def test_antigravity_without_image_support_says_so(monkeypatch):
+    brain, sent = _acp(monkeypatch, False)
+    evs = list(brain.reply("看看", [], [JPEG]))
+    assert sent == [] and evs[-1]["type"] == "error" and "不收图片" in evs[-1]["text"]
+
+
+# ---- 界面接口 -------------------------------------------------------------------------------------
+@pytest.fixture
+def api(monkeypatch):
+    import awy.core as core_mod
+    monkeypatch.setattr(core_mod.ServerThread, "start", lambda self: None)
+    from awy.core import Core
+    from awy.webapi import WebApi
+    core = Core()
+    w = WebApi(core, "k", 48995)
+    c = TestClient(w.app, base_url="http://127.0.0.1:48995")
+    c.headers.update({"X-AWY-Token": "k"})
+    yield core, w, c
+    core.store.close()
+
+
+def test_api_rejects_bad_images_before_saving(api, data_dir):
+    core, w, c = api
+    r = c.post("/api/chat", json={"text": "hi", "images": ["data:image/png;base64,AAAA"]})
+    assert r.status_code == 400 and "JPEG" in r.json()["error"]
+    assert not list((data_dir / "chats").glob("*.jsonl"))
+
+
+def test_api_refuses_images_for_brain_that_cannot_see(api, data_dir):
+    core, w, c = api
+    core.settings.chat_brain = "antigravity"
+    w.chat._acp = type("A", (), {"images_ok": False})()
+    r = c.post("/api/chat", json={"text": "hi", "images": [DATA_URL]})
+    evs = [json.loads(x) for x in r.text.splitlines()]
+    assert evs[0]["type"] == "error" and "看不了图片" in evs[0]["text"]
+    assert not list((data_dir / "chat-images").rglob("*.jpg"))                 # 没发成就不存
+    assert [b["images"] for b in c.get("/api/brains").json() if b["id"] in ("deepseek", "antigravity")] == [True, False]
+
+
+def test_api_serves_saved_image_with_token_only(api):
+    core, w, c = api
+    ref = chat.save_images([JPEG])[0]
+    r = c.get("/api/chat/image/" + ref)
+    assert r.status_code == 200 and r.content == JPEG and r.headers["content-type"] == "image/jpeg"
+    assert c.get("/api/chat/image/" + ref, headers={"X-AWY-Token": "wrong"}).status_code == 401
+    assert c.get("/api/chat/image/2026-12-01/..%2F..%2Fconfig.json").status_code == 404

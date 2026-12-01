@@ -45,6 +45,7 @@ class Settings:
     deepseek_api_key_protected: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
+    deepseek_vision_model: str = "deepseek-flash"   # 消息里带图片时改用这个能看图的模型（2026-12 官方文档）
     organizer_max_steps: int = 60
 
     # 我所在的地区（时区）："" = 跟随电脑；或 IANA 名如 Europe/London。见 clock.py、决定 0011

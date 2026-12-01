@@ -133,6 +133,11 @@ def chats_dir() -> Path:
     return _sub("chats")
 
 
+def chat_images_dir() -> Path:
+    """聊天里发的图片：chat-images/YYYY-MM-DD/<编号>.jpg（见 chat.py）。"""
+    return _sub("chat-images")
+
+
 def prefs_dir() -> Path:
     """头像、壁纸等界面偏好图片。"""
     return _sub("prefs")

@@ -106,6 +106,8 @@ Markdown。第一行 `# 电脑活动摘要 <开始> – <结束>`，然后是总
   启动时还是 `swapping` 就用 backup 换回；`swapped` 且新库能打开就删掉它。没有 `stage` 的是旧版本写的，只在库打不开时换回。
   启动时换回失败会加 `"retry": true`（程序接着用当前的库）；下次换回前先把当前的库打包存进 archives/，再换回。
 - 聊天文件 `chats/YYYY-MM-DD.jsonl`：每行一条，按 `\n` 分行（不能用 splitlines）。U+2028 / U+2029 / U+0085 写成 `\uXXXX` 转义。
+  字段：`ts`、`role`（me / ai）、`text`（只发图时可以是空字符串）、`brain`，可选 `tools`（工具标签列表）、`images`（用户发的图片，`["YYYY-MM-DD/<16 位十六进制>.jpg"]`，格式不对的引用读时去掉，话保留）。
+- 聊天图片 `chat-images/YYYY-MM-DD/<内容 SHA-256 前 16 位>.jpg`：页面先缩到最长边 1600 并转成 JPEG（照片里的位置等信息随之去掉），一条最多 4 张、每张不超过 3 MB。只存在本机；记忆存档里不带图片，只带上面的引用。
 - `prefs/prefs.json`：界面偏好。`veil`（壁纸遮罩）、`side`（侧边栏收起）、`tlorder`（只会是 `"desc"`：首页时间线从晚到早）；
   主题（决定 0013）：`skin`（只会是 `"glass"`）、`glassbg`（`"wall"`）、`glassmode`（`"light"` / `"dark"`）、`motion`（`"full"` / `"off"`）、
   `glassveil`（0~100 的整数）。都只存「不是默认」的值，默认值就没有这一项。头像、壁纸是同目录的 `avatar.jpg`、`wallpaper.jpg`。
@@ -119,7 +121,7 @@ Markdown。第一行 `# 电脑活动摘要 <开始> – <结束>`，然后是总
 | `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` | 一样的几行：先读说明（`@说明文件名`，Claude Code / Gemini CLI 会自动引入） |
 | `记忆.md` / `memory.md` | 核心画像 + 按分类的全部记忆（时间、重要程度、说话人、可信度）+ 已不再成立的 + 人物（export.memory_markdown） |
 | `memory.db` | SQLite 备份 API 拷出的一致副本 |
-| `聊天记录/` / `chats/` | 总是带上。`YYYY-MM-DD.jsonl`，和 chats/ 里的格式一样 |
+| `聊天记录/` / `chats/` | 总是带上。`YYYY-MM-DD.jsonl`，和 chats/ 里的格式一样（聊天图片不打包，只有引用） |
 
 `kind=export` 的压缩包里，所有文字（聊天、记忆、摘要、便条、写入日志）都过了 privacy.mask，manifest 里 `scrubbed=true`；`kind=backup`（启用存档前的自动备份）原样保存。
 

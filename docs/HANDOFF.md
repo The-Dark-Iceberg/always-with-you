@@ -4,6 +4,33 @@
 
 ---
 
+## 2026-12-01 · Claude（Opus）· 聊天：回复按 Markdown 显示；可以发图片（电脑 0.4.4）
+
+### 做了什么
+- 新文件 ui/js/md.js：自己写的小 Markdown 解析器（标题、加粗斜体删除线、行内代码、代码块 + 复制、引用、可嵌套列表、勾选框、表格、分隔线、链接）。
+  先转义再加标签；链接只认 http/https/mailto，target=_blank（pywebview 用系统浏览器打开）；网络图片不加载，只显示成链接。
+  app.js 的 rich() 改用它；用户自己发的话仍按纯文字显示。字体后面补了 Segoe UI Emoji / Symbol。
+- 发图片：输入框左边加图片按钮，支持粘贴、拖入（拖到聊天区以外的文件一律拦下，免得窗口直接打开文件把界面冲掉）。
+  页面缩到最长边 1600 的 JPEG，最多 4 张；后台 chat.decode_images 校验后存 chat-images/日期/哈希.jpg，聊天记录加 images 字段；
+  /api/chat/image/{day}/{name} 带钥匙取图；点图看大图，Esc 或点一下关掉。
+- 大脑：DeepSeek 带图时换用 settings.deepseek_vision_model（默认 deepseek-flash，按 2026-12 官方文档）；
+  Antigravity 读 ACP initialize 返回的 promptCapabilities.image，支持就发 image 块，不支持就报错、不发。
+  /api/brains 每项多了 images（true / false / null=还不知道）。以前的图不再重发，只在文字后面注明「附了 N 张图片」；整理记忆同样只注明。
+- 文档：DATA_FORMAT、SECURITY、使用说明。
+
+### 验证过的
+- 全部测试 293 项通过（新增 tests/test_chat_rich.py 12 项：Markdown 显示与防注入、图片校验/路径穿越、坏引用、DeepSeek 和 Antigravity 发图的请求内容、接口）。
+- 假数据预览：格式（深浅两色）、拖入两张图 → 缩成 1600×1067 JPEG → 缩略图 → 发送 → 气泡里显示、点开大图。
+- 用临时数据目录跑真实后台：历史里的图带钥匙取回来显示；文件不在了显示占位。
+
+### 没验证 / 没做
+- 没用真的 DeepSeek Key 发过图（要花用户的钱）：官方文档没写 deepseek-flash 带图时能不能同时用工具调用和流式，如果报错，错误会直接显示在气泡里。
+- Antigravity 这台电脑上的 agy 声明不声明支持图片，没实测。
+- 「复制」按钮在预览浏览器里没有剪贴板权限，没法验证；用的是和「复制配对码」同一段代码。
+- 版本号改成 0.4.4，已打安装包，没发布 Release。
+
+---
+
 ## 2026-11-22（收尾）· Claude（Opus）· 仓库公开；检查更新改看本仓库 Releases（电脑 0.4.3 / 手机 0.3.2）
 
 - 公开前清理了文档里的 Wi-Fi 名、内网地址、手机型号、安装路径；历史压成一个提交（作者用 GitHub 隐私邮箱），完整历史在本地分支 backup/full-history-2026-11-22（没推）。

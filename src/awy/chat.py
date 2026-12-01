@@ -10,11 +10,16 @@
 每个大脑都实现 reply(text) -> 事件生成器，事件是 dict：
   {"type": "tool", "text": "读取了你的记忆"}  {"type": "delta", "text": "…"}  {"type": "error", "text": "…"}
 聊天记录保存在数据目录 chats/YYYY-MM-DD.jsonl（只在本机）。
+用户发的图片（页面里已缩小成 JPEG，也就去掉了照片里的位置等信息）存在 chat-images/YYYY-MM-DD/<编号>.jpg，
+聊天记录里只记「日期/编号.jpg」。图片只发给当时选的大脑；整理记忆时不看图，只知道「附了几张图」。
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import glob
+import hashlib
 import ipaddress
 import json
 import logging
@@ -152,10 +157,13 @@ def _chat_file(day: date) -> Path:
     return paths.chats_dir() / f"{day.isoformat()}.jsonl"
 
 
-def append_history(role: str, text: str, brain: str, tools: list[str] | None = None) -> None:
+def append_history(role: str, text: str, brain: str, tools: list[str] | None = None,
+                   images: list[str] | None = None) -> None:
     rec = {"ts": clock.now_iso(), "role": role, "text": text, "brain": brain}
     if tools:
         rec["tools"] = tools
+    if images:
+        rec["images"] = images
     with _chat_file(clock.today()).open("a", encoding="utf-8") as f:
         f.write(jsonl_line(rec) + "\n")
 
@@ -183,7 +191,81 @@ def parse_record(line: str) -> dict | None:
         return None
     if not isinstance(rec.get("brain", ""), str):
         return None
+    if "images" in rec:   # 图片引用不对的只去掉图片，话还留着
+        imgs = rec["images"]
+        good = [x for x in imgs if isinstance(x, str) and IMAGE_REF.fullmatch(x)] if isinstance(imgs, list) else []
+        if good:
+            rec["images"] = good
+        else:
+            del rec["images"]
     return rec
+
+
+# ---- 聊天里的图片 ----------------------------------------------------------------------
+MAX_CHAT_IMAGES = 4               # 一条消息最多几张
+MAX_IMAGE_BYTES = 3_000_000       # 一张最大（页面已缩到最长边 1600，一般只有几百 KB）
+IMAGE_REF = re.compile(r"\d{4}-\d{2}-\d{2}/[0-9a-f]{16}\.jpg")
+_JPEG_DATA_URL = re.compile(r"data:image/jpeg;base64,([A-Za-z0-9+/=]+)")
+
+
+class ImageError(ValueError):
+    """页面发来的图片不对（不是 JPEG、太大、太多）。"""
+
+
+def decode_images(items: object) -> list[bytes]:
+    """页面发来的 data:image/jpeg;base64,... 列表 → 图片字节。只收 JPEG（页面统一转过），其他一律拒绝。"""
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ImageError(t("图片数据损坏"))
+    if len(items) > MAX_CHAT_IMAGES:
+        raise ImageError(t("一次最多 {n} 张图片", n=MAX_CHAT_IMAGES))
+    out = []
+    for it in items:
+        m = _JPEG_DATA_URL.fullmatch(str(it))
+        if not m:
+            raise ImageError(t("只接受 JPEG 图片"))
+        try:
+            raw = base64.b64decode(m.group(1), validate=True)
+        except binascii.Error:
+            raise ImageError(t("图片数据损坏")) from None
+        if len(raw) > MAX_IMAGE_BYTES or not raw.startswith(b"\xff\xd8"):
+            raise ImageError(t("图片太大或格式不对"))
+        out.append(raw)
+    return out
+
+
+def save_images(images: list[bytes]) -> list[str]:
+    """存到 chat-images/今天/<内容哈希前 16 位>.jpg（同一张图只存一份），返回「日期/文件名」列表。"""
+    day = clock.today().isoformat()
+    folder = paths.chat_images_dir() / day
+    refs = []
+    for raw in images:
+        name = hashlib.sha256(raw).hexdigest()[:16] + ".jpg"
+        folder.mkdir(parents=True, exist_ok=True)
+        f = folder / name
+        if not f.exists():
+            f.write_bytes(raw)
+        refs.append(f"{day}/{name}")
+    return refs
+
+
+def image_file(ref: str) -> Path | None:
+    """「日期/文件名」→ 图片文件；格式不对（比如想用 ../ 跳出文件夹）或文件不在了返回 None。"""
+    if not IMAGE_REF.fullmatch(ref):
+        return None
+    f = paths.chat_images_dir() / ref
+    return f if f.is_file() else None
+
+
+def _with_image_note(rec: dict) -> str:
+    """给 AI 看的历史消息：带图的那条在文字后面注明附了几张图（以前的图不再发，省额度）。"""
+    n = len(rec.get("images") or [])
+    text = str(rec.get("text", ""))
+    return (text + f"\n（附了 {n} 张图片）").strip() if n else text
+
+
+IMAGE_ONLY_PROMPT = "（用户发来了图片，没有附文字）"
 
 
 def _read_lines(f: Path) -> list[str]:
@@ -232,7 +314,7 @@ def render_chat_episode(records: list[dict], start: datetime, end: datetime) -> 
         out = []
         for r in records:
             who = "用户" if r.get("role") == "me" else "AI"
-            text = " ".join(str(r.get("text", "")).split())
+            text = " ".join(_with_image_note(r).split())
             cap = me_max if who == "用户" else ai_max
             if len(text) > cap:
                 text = text[:cap] + "…（后面省略）"
@@ -460,7 +542,9 @@ class DeepSeekBrain:
         self.ops = ops
         self.settings = settings
 
-    def reply(self, text: str, history: list[dict]) -> Iterator[dict]:
+    images_ok = True   # 带图时换用能看图的模型（settings.deepseek_vision_model）
+
+    def reply(self, text: str, history: list[dict], images: list[bytes] | None = None) -> Iterator[dict]:
         try:
             key = vault.unprotect(self.settings.deepseek_api_key_protected)
         except (OSError, ValueError) as e:
@@ -473,12 +557,19 @@ class DeepSeekBrain:
         yield {"type": "tool", "text": tool_label("get_user_context")}
         msgs: list[dict] = [{"role": "system", "content": deepseek_system_prompt(self.ops)}]
         for h in history[-2 * self.settings.chat_history_turns:]:
-            msgs.append({"role": "user" if h["role"] == "me" else "assistant", "content": h["text"]})
-        msgs.append({"role": "user", "content": text})
+            msgs.append({"role": "user" if h["role"] == "me" else "assistant", "content": _with_image_note(h)})
+        model = self.settings.deepseek_model
+        if images:   # OpenAI 兼容格式：文字 + 图片块
+            model = self.settings.deepseek_vision_model or model
+            msgs.append({"role": "user", "content": [{"type": "text", "text": text or IMAGE_ONLY_PROMPT}] + [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")}}
+                for raw in images]})
+        else:
+            msgs.append({"role": "user", "content": text})
         tools = [s for s in READ_TOOL_SCHEMAS if s["function"]["name"] != "get_user_context"]
         with httpx.Client(timeout=httpx.Timeout(120.0)) as client:
             for _ in range(8):  # 最多 8 轮工具调用
-                body = {"model": self.settings.deepseek_model, "messages": msgs, "tools": tools,
+                body = {"model": model, "messages": msgs, "tools": tools,
                         "temperature": 0.7, "stream": True}
                 content, calls, err = "", [], None
                 with client.stream("POST", self.settings.deepseek_base_url.rstrip("/") + "/chat/completions",
@@ -560,6 +651,7 @@ class AcpBrain:
         self._lock = threading.Lock()
         self._model_applied = ""     # 当前会话实际在用的模型
         self._ctx_at = 0.0           # 上次把记忆附进消息的时间（0 = 这个会话还没附过）
+        self.images_ok: bool | None = None   # 能不能收图片：启动时 agy 自己说（promptCapabilities.image）；没启动过 = 不知道
 
     # -- 进程与收发 --
     def _start(self) -> None:
@@ -574,6 +666,8 @@ class AcpBrain:
             "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, 60)
         if "error" in r:
             raise RuntimeError(f"agy 初始化失败：{r['error']}")
+        caps = ((r.get("result") or {}).get("agentCapabilities") or {}).get("promptCapabilities") or {}
+        self.images_ok = bool(caps.get("image"))
 
     @staticmethod
     def _read(proc: subprocess.Popen, q: queue.Queue) -> None:
@@ -699,7 +793,7 @@ class AcpBrain:
                 self._lock.release()
         threading.Thread(target=work, name="agy-warmup", daemon=True).start()
 
-    def reply(self, text: str, history: list[dict]) -> Iterator[dict]:
+    def reply(self, text: str, history: list[dict], images: list[bytes] | None = None) -> Iterator[dict]:
         events: queue.Queue = queue.Queue()
         result: dict = {}
 
@@ -708,17 +802,23 @@ class AcpBrain:
                 try:
                     self._ensure_session()
                     self._apply_model()
-                    prompt = text
+                    if images and not self.images_ok:   # 不悄悄丢图：直接告诉用户
+                        result["error"] = t("这个版本的 Antigravity 不收图片")
+                        events.put(None)
+                        return
+                    prompt = text or (IMAGE_ONLY_PROMPT if images else "")
                     if time.time() - self._ctx_at > CONTEXT_REFRESH_SECONDS:
                         # 新会话（或聊了很久）：把程序读好的记忆附在前面，AI 不用自己再去读
                         if self.ops is not None:
                             events.put({"type": "tool", "text": tool_label("get_user_context")})
-                            prompt = memory_block(self.ops) + "\n\n---\n用户说：" + text
+                            prompt = memory_block(self.ops) + "\n\n---\n用户说：" + prompt
                         else:
-                            prompt = "（这是新的一次对话。请先调用 awy-memory 的 get_user_context 了解用户，再回应。）\n\n" + text
+                            prompt = "（这是新的一次对话。请先调用 awy-memory 的 get_user_context 了解用户，再回应。）\n\n" + prompt
                         self._ctx_at = time.time()
-                    r = self._request("session/prompt", {"sessionId": self.session,
-                                                         "prompt": [{"type": "text", "text": prompt}]},
+                    blocks = [{"type": "text", "text": prompt}] + [
+                        {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")}
+                        for raw in images or []]
+                    r = self._request("session/prompt", {"sessionId": self.session, "prompt": blocks},
                                       600, on_event=events.put)
                     result.update(r)
                 except Exception as e:
@@ -765,12 +865,21 @@ class ChatService:
             except RuntimeError:
                 pass
 
-    def send(self, text: str) -> Iterator[dict]:
+    def image_support(self) -> dict[str, bool | None]:
+        """各个大脑能不能看图：True / False / None（还不知道：Antigravity 要启动过一次才知道）。"""
+        return {"deepseek": DeepSeekBrain.images_ok, "antigravity": self._acp.images_ok if self._acp else None}
+
+    def send(self, text: str, images: list[bytes] | None = None) -> Iterator[dict]:
         text = text.strip()
-        if not text:
+        images = images or []
+        if not text and not images:
+            return
+        if images and self.image_support().get(self.settings.chat_brain) is False:
+            yield {"type": "error", "text": t("现在选的大脑看不了图片。去「由谁来回答」换一个，或者只发文字")}
             return
         history = load_history(2 * self.settings.chat_history_turns)
-        append_history("me", text, self.settings.chat_brain)
+        refs = save_images(images) if images else []
+        append_history("me", text, self.settings.chat_brain, images=refs)
         self.ops.user_said = text   # leave_note 核对「记住 / 纠正」是不是用户本人说的
         try:
             brain = self._brain()
@@ -779,7 +888,7 @@ class ChatService:
             return
         parts: list[str] = []
         tools: list[str] = []
-        for ev in brain.reply(text, history):
+        for ev in brain.reply(text, history, images):
             if ev["type"] == "delta":
                 parts.append(ev["text"])
             elif ev["type"] == "tool":

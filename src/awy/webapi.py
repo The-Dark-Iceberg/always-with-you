@@ -105,6 +105,7 @@ class WebApi:
             Route("/api/chat", self.chat_send, methods=["POST"]),
             Route("/api/chat/history", self.chat_history),
             Route("/api/chat/warmup", self.chat_warmup, methods=["POST"]),
+            Route("/api/chat/image/{day}/{name}", self.chat_image),
             Route("/api/prefs", self.prefs_get),
             Route("/api/prefs/{name}", self.prefs_set, methods=["POST", "DELETE"]),
             Route("/api/show", self.show, methods=["POST"]),
@@ -281,7 +282,11 @@ class WebApi:
                              for z in clock.zones()])
 
     async def brains(self, request: Request) -> Response:
-        return JSONResponse(detect_brains(self.core.settings))
+        out = detect_brains(self.core.settings)
+        images = self.chat.image_support()
+        for b in out:
+            b["images"] = images.get(b["id"])   # 能不能看图：True / False / None（还不知道）
+        return JSONResponse(out)
 
     async def install(self, request: Request) -> Response:
         """一键安装：只认程序里写死的几个名字，命令也是写死的。"""
@@ -337,9 +342,13 @@ class WebApi:
     async def chat_send(self, request: Request) -> Response:
         body = await request.json()
         text = str(body.get("text", ""))[:4000]
+        try:
+            images = _chat.decode_images(body.get("images"))
+        except _chat.ImageError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
         def gen():  # 一行一个 JSON 事件，页面边收边显示
-            for ev in self.chat.send(text):
+            for ev in self.chat.send(text, images):
                 yield json.dumps(ev, ensure_ascii=False) + "\n"
             yield json.dumps({"type": "done"}) + "\n"
         return StreamingResponse(gen(), media_type="application/x-ndjson")
@@ -347,6 +356,12 @@ class WebApi:
     async def chat_warmup(self, request: Request) -> Response:
         self.chat.warmup()
         return JSONResponse({"ok": True})
+
+    async def chat_image(self, request: Request) -> Response:
+        f = _chat.image_file(f"{request.path_params['day']}/{request.path_params['name']}")
+        if f is None:
+            return JSONResponse({"error": t("这张图片已经不在这台电脑上了")}, status_code=404)
+        return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
     async def chat_history(self, request: Request) -> Response:
         before = request.query_params.get("before") or None

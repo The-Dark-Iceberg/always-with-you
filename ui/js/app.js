@@ -126,8 +126,9 @@
       });
     }).catch(fail);
   }
-  // AI 的回复里常有 **加粗**、`代码`：先整体转义（防止注入），再把这两种标记换成样式
+  // AI 的回复按 Markdown 显示（md.js：先转义再加标签，防止注入）；md.js 没加载到时退回最简单的加粗和代码
   function rich(s) {
+    if (window.MD) return MD.render(s);
     return esc(s).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\n/g, "<br>");
   }
 
@@ -235,6 +236,8 @@
     var history = d[0].items, brains = d[1];
     chatPage.more = d[0].more; chatPage.cursor = history.length ? history[0].id : null; chatPage.loading = false;
     var who = brains.filter(function (b) { return b.id === STATUS.chatBrain; })[0];
+    chatPage.images = who ? who.images : null;   // 这个大脑能不能看图：true / false / null（还不知道，发了才知道）
+    chatPage.brainName = who ? who.name : "";
     var right = '<div class="head-tools"><span class="small">' +
       T("现在由 {name} 回答", { name: '<a href="#brain">' + esc(who ? who.name : T("未选择")) + "</a>" }) + "</span>" +
       '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="wall-panel" aria-expanded="false">' + ico("image") + T("壁纸") + "</button>" +
@@ -248,13 +251,17 @@
     h += moreHint();
     if (!history.length) h += '<p class="small" style="text-align:center;margin-top:30px">' + T("还没有聊过天。说点什么吧。") + "</p>";
     h += msgList(history, true);
-    h += '</div></div><div class="compose"><span class="input-wrap" data-sketch><textarea class="textarea" id="say" rows="1" placeholder="' +
-      esc(T("想说点什么……（Enter 发送，Shift+Enter 换行）")) + '"></textarea></span>' +
+    h += '</div></div><div class="attach-row" id="attach-row" hidden></div>' +
+      '<div class="compose"><button class="btn quiet attach-btn" data-sketch data-sketch-tone="soft" data-act="attach" title="' +
+      esc(T("加图片（也可以直接粘贴或拖进来）")) + '" aria-label="' + esc(T("加图片")) + '">' + ico("image") + "</button>" +
+      '<input type="file" id="attach-file" accept="image/*" multiple hidden>' +
+      '<span class="input-wrap" data-sketch><textarea class="textarea" id="say" rows="1" placeholder="' +
+      esc(T("想说点什么……（Enter 发送，Shift+Enter 换行，可以粘贴图片）")) + '"></textarea></span>' +
       '<button class="btn primary" data-sketch data-act="send" id="send-btn">' + ico("send") + T("发送") + "</button></div></div>";
     return h;
   };
   /* 聊天记录很长时：只画最近 30 条，滑到顶部再自动加载更早的一页，滚动位置保持不动 */
-  var chatPage = { more: false, cursor: null, loading: false };
+  var chatPage = { more: false, cursor: null, loading: false, images: null, brainName: "" };
   function moreHint() {
     return '<div class="more-hint small" id="more-hint"' + (chatPage.more ? "" : " hidden") + ">" + T("往上滑，加载更早的聊天") + "</div>";
   }
@@ -306,7 +313,7 @@
       if (next && next.classList && next.classList.contains("day-sep") && next.getAttribute("data-day") === lastDay) next.remove();
       next = hint.nextSibling;
       while (tmp.firstChild) box.insertBefore(tmp.firstChild, next);
-      Sketch.init(box);
+      Sketch.init(box); loadImgs(box);
       box.scrollTop = box.scrollHeight - oldH + oldTop;   // 内容加在上面，眼前看到的位置不跳
     }).catch(function (e) { chatPage.loading = false; hint.textContent = (e && e.message) || T("出错了"); });
   }
@@ -315,7 +322,65 @@
     return '<div class="msg ' + (ai ? "ai" : "me") + (still ? "" : " enter") + '" style="--i:' + Math.min(i || 0, 8) + '" data-sketch' + (ai ? "" : ' data-sketch-tone="soft"') + ">" +
       '<div class="who">' + (ai ? T("陪着你") : T("我")) + "</div>" +
       ((m.tools || []).map(function (t) { return '<div class="tool">' + ico("book") + esc(t) + "</div>"; }).join("")) +
-      '<div class="body">' + (ai ? rich(m.text) : esc(m.text).replace(/\n/g, "<br>")) + "</div></div>";
+      msgImgs(m.images) +
+      (m.text || ai ? '<div class="body">' + (ai ? rich(m.text) : esc(m.text).replace(/\n/g, "<br>")) + "</div>" : "") + "</div>";
+  }
+  // 消息里的图片：刚发的直接用 data: 地址；聊天记录里的是「日期/编号.jpg」，要带着钥匙去后台取（loadImgs）
+  function msgImgs(list) {
+    if (!list || !list.length) return "";
+    return '<div class="msg-imgs">' + list.map(function (src) {
+      var local = /^data:image\//.test(src);
+      return '<button type="button" class="msg-img" data-act="img-view" aria-label="' + esc(T("看大图")) + '"><img ' +
+        (local ? 'src="' + esc(src) + '"' : 'data-img="' + esc(src) + '"') + ' alt=""></button>';
+    }).join("") + "</div>";
+  }
+  function loadImgs(root) {
+    var box = document.getElementById("msgs");
+    Array.prototype.forEach.call(root.querySelectorAll("img[data-img]"), function (im) {
+      var ref = im.getAttribute("data-img");
+      im.removeAttribute("data-img");
+      if (!LIVE) { im.closest(".msg-img").classList.add("gone"); return; }
+      A.blob("/api/chat/image/" + ref).then(function (b) {
+        var nearBottom = box && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        im.onload = function () { if (nearBottom && box) box.scrollTop = box.scrollHeight; };
+        im.src = URL.createObjectURL(b);
+      }, function () {
+        var btn = im.closest(".msg-img");
+        btn.classList.add("gone"); btn.title = T("这张图片已经不在这台电脑上了");
+      });
+    });
+  }
+  function viewImg(src) {
+    if (!src) return;
+    var mask = document.createElement("div");
+    mask.className = "img-view";
+    mask.innerHTML = '<img src="' + esc(src) + '" alt="">';
+    mask.addEventListener("click", function () { mask.remove(); });
+    document.body.appendChild(mask);
+  }
+
+  /* 待发送的图片：选择 / 粘贴 / 拖进来的，先缩小成 JPEG（最长边 1600），发送时一起带上 */
+  var MAX_IMAGES = 4, pending = [];
+  function addImages(files) {
+    files = Array.prototype.filter.call(files || [], function (f) { return /^image\//.test(f.type); });
+    if (!files.length) return;
+    if (chatPage.images === false) { toast(T("{name} 看不了图片。换一个能看图的大脑再发吧", { name: chatPage.brainName })); return; }
+    files.forEach(function (f) {
+      if (pending.length >= MAX_IMAGES) { toast(T("一次最多 {n} 张图片", { n: MAX_IMAGES })); return; }
+      var item = { url: null, t: Date.now() };   // 先占位：缩小是异步的，这样顺序和张数都不会乱
+      pending.push(item);
+      shrink(f, false, 1600, function (url) { item.url = url; drawPending(); });
+    });
+  }
+  function readyImages() { return pending.filter(function (p) { return p.url; }).map(function (p) { return p.url; }); }
+  function drawPending() {
+    var row = document.getElementById("attach-row");
+    if (!row) return;
+    row.hidden = !readyImages().length;
+    row.innerHTML = pending.map(function (p, i) {
+      return p.url ? '<span class="attach-item"><img src="' + esc(p.url) + '" alt=""><button type="button" data-act="attach-del" data-id="' + i +
+        '" aria-label="' + esc(T("去掉这张")) + '">×</button></span>' : "";
+    }).join("");
   }
 
   // 分类小标签：[全部 12] [偏好 5] ……，点了只看这一类
@@ -557,6 +622,7 @@
       var msgs = document.getElementById("msgs");
       if (msgs) {
         applyWallpaper(); msgs.scrollTop = msgs.scrollHeight;
+        pending.length = 0; loadImgs(msgs);
         msgs.addEventListener("scroll", function () { if (msgs.scrollTop < 80) loadOlder(); }, { passive: true });
         if (LIVE) A.post("/api/chat/warmup").catch(function () {});
       }
@@ -895,14 +961,16 @@
   /* ---------- 聊天 ---------- */
   var sending = false;
   function send() {
-    var box = document.getElementById("say"), text = box && box.value.trim();
-    if (!text || sending) return;
+    var box = document.getElementById("say"), text = box ? box.value.trim() : "", images = readyImages();
+    if ((!text && !images.length) || sending) return;
+    // 还在缩小的图片：10 秒内的等一等；更久的是打不开的图，直接丢掉
+    if (pending.some(function (p) { return !p.url && Date.now() - p.t < 10000; })) { toast(T("图片还在处理，稍等一下")); return; }
     var msgs = document.getElementById("msgs");
     var today = todayStr();
     var seps = msgs.querySelectorAll(".day-sep");
     if (!seps.length || seps[seps.length - 1].getAttribute("data-day") !== today) msgs.insertAdjacentHTML("beforeend", divider(today));
-    msgs.insertAdjacentHTML("beforeend", msg({ role: "me", text: text }));
-    box.value = "";
+    msgs.insertAdjacentHTML("beforeend", msg({ role: "me", text: text, images: images }));
+    box.value = ""; pending.length = 0; drawPending();
     var holder = document.createElement("div");
     holder.innerHTML = msg({ role: "ai", text: "" });
     var bubble = holder.firstChild, body = bubble.querySelector(".body"), thinking = T("正在想……");
@@ -921,7 +989,7 @@
     }
     sending = true; document.getElementById("send-btn").disabled = true;
     var answer = "";
-    A.chat(text, function (ev) {
+    A.chat(text, images, function (ev) {
       if (ev.type === "tool") body.insertAdjacentHTML("beforebegin", '<div class="tool">' + ico("book") + esc(ev.text) + "</div>");
       if (ev.type === "delta") { gotText = true; answer += ev.text; body.innerHTML = rich(answer); }
       if (ev.type === "error") { gotText = true; body.innerHTML = '<span style="color:var(--warm)">' + esc(ev.text) + "</span>"; }
@@ -1131,8 +1199,32 @@
     }
     if (act === "wall-reset") Promise.all([prefs.set("wallpaper", null), prefs.set("veil", null)]).then(function () { applyWallpaper(); applySkin(); toast(T("已恢复默认")); }, fail);
     if (act === "send") send();
+    if (act === "attach") {
+      if (chatPage.images === false) { toast(T("{name} 看不了图片。换一个能看图的大脑再发吧", { name: chatPage.brainName })); return; }
+      document.getElementById("attach-file").click();
+    }
+    if (act === "attach-del") { pending.splice(+id, 1); drawPending(); }
+    if (act === "img-view") { var im = b.querySelector("img"); if (im && im.src) viewImg(im.src); }
+    if (act === "md-copy") {
+      var pre = b.closest(".md-code").querySelector("pre");
+      copyText(pre ? pre.textContent : "").then(function () { toast(T("已复制")); }, function () { toast(T("复制失败")); });
+    }
+  });
+  // 聊天输入框：粘贴图片；整个聊天区：拖进图片
+  document.addEventListener("paste", function (e) {
+    if (e.target.id !== "say" || !e.clipboardData) return;
+    var files = Array.prototype.map.call(e.clipboardData.items || [], function (it) { return it.kind === "file" ? it.getAsFile() : null; })
+      .filter(function (f) { return f && /^image\//.test(f.type); });
+    if (files.length) { e.preventDefault(); addImages(files); }
+  });
+  // 拖到别处的文件一律不处理：不拦的话，窗口会直接打开那个文件，整个程序界面就没了
+  document.addEventListener("dragover", function (e) { e.preventDefault(); });
+  document.addEventListener("drop", function (e) {
+    e.preventDefault();
+    if (e.target.closest && e.target.closest(".chat") && e.dataTransfer) addImages(e.dataTransfer.files);
   });
   document.addEventListener("change", function (e) {
+    if (e.target.id === "attach-file") { addImages(e.target.files); e.target.value = ""; }
     if (e.target.id === "wall-file") {
       shrink(e.target.files[0], false, 2560, function (url) {
         prefs.set("wallpaper", url).then(function () { applyWallpaper(); applySkin(); toast(T("壁纸换好了")); }, fail);
@@ -1175,7 +1267,7 @@
     }
   });
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") { closeLangMenu(); openThemePanel(false); }
+    if (e.key === "Escape") { closeLangMenu(); openThemePanel(false); var iv = document.querySelector(".img-view"); if (iv) iv.remove(); }
     if (e.target.id === "say" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
     if (e.target.id === "mem-q" && e.key === "Enter") { memState.q = e.target.value.trim(); go(); }
   });
