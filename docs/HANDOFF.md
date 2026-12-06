@@ -11,8 +11,9 @@
 ### 提交和发布状态（2026-12-06 更新）
 - QQ 全部工作（决定 0015~0021）已提交并推送到 GitHub `main`（`f82c545`、`6d9e4ee`）。推送前查过：用户的 QQ 号、群号、
   授权名单、文件夹路径、钥匙都不在提交里（拿用户本机设置里的真实值逐个比对，再查路径、邮箱、手机号、内网地址）。
-- 版本号是 0.4.5（`src/awy/__init__.py`、pyproject、uv.lock 一致），GitHub 上最新的是 v0.4.4。**0.4.5 还没发布**
-  （没打 tag、没建 Release，所以「检查更新」还看不到它）。更新说明在 `packaging/release-notes/0.4.5.md`；发布要用户点头。
+- **v0.4.5 已正式发布**（2026-12-06，Latest）：标题「Always With You 0.4.5 / AwyRead 0.3.2」，附件 `AlwaysWithYou-Setup-0.4.5.exe`
+  （SHA-256 c708e5d9…）和 `AwyRead-0.3.2.apk`（和 v0.4.4 同一个文件）。更新说明 `packaging/release-notes/0.4.5.md`（中文 + 折叠的英文）。
+  用 updater.check() 假装从 0.4.4 检查过：找得到 0.4.5、能自动安装、校验码对得上。下一个版本从 0.4.6 起。
 - `napcat/`（NapCat 程序，第三方）在 .gitignore 里，不进仓库。
 
 ### 现在用户电脑上的状态
