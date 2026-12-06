@@ -149,6 +149,37 @@ def download(info: dict, progress: Callable[[int, int], None] | None = None,
     return final
 
 
+_INSTALLER = re.compile(r"AlwaysWithYou-Setup-(\d+\.\d+\.\d+)\.(exe|part)")
+
+
+def clean_old_installers(current: str = __version__, folder: Path | None = None, dry_run: bool = False) -> list[str]:
+    """删掉自动更新下载过、已经用不上的安装包：版本不比现在新的 .exe，和一天前没下完的 .part。
+    只看 updates 文件夹里名字是 AlwaysWithYou-Setup-x.y.z 的文件，别的一概不碰（2026-12-06 大检查：以前每更新一次就留一个 50 多 MB）。"""
+    import time
+    folder = folder or paths.data_dir() / "updates"
+    cur = parse_version(current)
+    removed: list[str] = []
+    if cur is None or not folder.is_dir():
+        return removed
+    for f in folder.iterdir():
+        m = _INSTALLER.fullmatch(f.name)
+        if not m or not f.is_file():
+            continue
+        old = parse_version(m.group(1))
+        stale = ((m.group(2) == "exe" and old is not None and old <= cur) or
+                 (m.group(2) == "part" and time.time() - f.stat().st_mtime > 86400))
+        if not stale:
+            continue
+        removed.append(f.name)
+        if not dry_run:
+            try:
+                f.unlink()
+            except OSError as e:
+                log.warning("旧安装包 %s 没删掉：%s", f.name, e)
+                removed.pop()
+    return removed
+
+
 def run_installer(exe: Path) -> None:
     """静默覆盖安装（/SILENT 会显示进度条，但不问问题）。记忆和设置不受影响：覆盖安装不会运行卸载程序。
     安装包装完会自动重新打开本程序（installer.iss 里 Check: WizardSilent 那一行）。"""

@@ -153,10 +153,14 @@ def test_deepseek_sends_images_with_vision_model(monkeypatch, store):
     assert body["model"] == "deepseek-flash"
     assert body["messages"][1]["content"] == "昨天那张\n（附了 1 张图片）"      # 以前的图只注明，不再发
     last = body["messages"][-1]["content"]
-    assert last[0] == {"type": "text", "text": chat.IMAGE_ONLY_PROMPT}
+    assert last[0]["type"] == "text" and last[0]["text"].startswith("（现在时间：") and last[0]["text"].endswith(chat.IMAGE_ONLY_PROMPT)
     assert last[1]["image_url"]["url"] == DATA_URL
-    list(brain.reply("你好", [], None))                                        # 不带图：还是原来的模型和纯文字
-    assert _FakeClient.sent[1]["model"] == s.deepseek_model and _FakeClient.sent[1]["messages"][-1]["content"] == "你好"
+    assert body["thinking"] == {"type": "disabled"}                           # 新模型默认开着深度思考：聊天关掉
+    list(brain.reply("你好", [], None))                                        # 不带图：纯文字
+    assert _FakeClient.sent[1]["model"] == s.deepseek_model and _FakeClient.sent[1]["messages"][-1]["content"].endswith("你好")
+    s.deepseek_model = "deepseek-chat"                                         # 旧名字：不发 thinking 参数（它本来就不思考）
+    list(brain.reply("你好", [], None))
+    assert "thinking" not in _FakeClient.sent[2]
 
 
 def _acp(monkeypatch, images_ok):
@@ -164,6 +168,8 @@ def _acp(monkeypatch, images_ok):
     brain = chat.AcpBrain.__new__(chat.AcpBrain)
     brain.settings, brain.ops, brain.session, brain._ctx_at = Settings(), None, "s1", 1e18
     brain.images_ok = images_ok
+    brain._turns, brain._available = 0, []
+    brain.extra_guide, brain._guide_sent = (lambda: ""), ""
     import threading
     brain._lock = threading.Lock()
     sent = []
@@ -176,8 +182,9 @@ def _acp(monkeypatch, images_ok):
 def test_antigravity_image_blocks(monkeypatch):
     brain, sent = _acp(monkeypatch, True)
     assert not [e for e in brain.reply("看看", [], [JPEG]) if e["type"] == "error"]
-    assert sent[0]["prompt"] == [{"type": "text", "text": "看看"},
-                                 {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(JPEG).decode()}]
+    text, img = sent[0]["prompt"]
+    assert text["type"] == "text" and text["text"].startswith("（现在时间：") and text["text"].endswith("看看")
+    assert img == {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(JPEG).decode()}
 
 
 def test_antigravity_without_image_support_says_so(monkeypatch):

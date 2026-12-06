@@ -39,6 +39,9 @@ _SKIP_ON_MOVE = {"location.json", "location.tmp", "location.txt", "runtime.json"
 _CHAT_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
 MAX_DB_BYTES = 4 * 1024 ** 3
 MAX_CHAT_BYTES = 64 * 1024 ** 2
+MAX_GROUP_MEMORY_BYTES = 1024 ** 2
+# 群聊 Bot 的数据（决定 0017）：每个群一份记忆 + 群聊记录，跟着备份 / 导出 / 启用一起走
+_GROUP_FILE = re.compile(r"groups/([1-9]\d{4,11})/(memory\.json|log/\d{4}-\d{2}-\d{2}\.jsonl)")
 
 NAMES = {
     "zh": {"readme": "记忆库说明.md", "memory_md": "记忆.md", "chats_dir": "聊天记录",
@@ -305,6 +308,58 @@ def scrub_db(db: Path) -> int:
     return changed
 
 
+def _group_files() -> list[tuple[str, Path]]:
+    """数据目录里群聊 Bot 的文件：[(压缩包里的路径, 文件)]。"""
+    root = paths.groups_dir()   # 用户可能把群聊记忆换到了别的文件夹
+    out = []
+    for f in sorted(root.rglob("*")) if root.is_dir() else []:
+        rel = "groups/" + f.relative_to(root).as_posix()
+        if f.is_file() and _GROUP_FILE.fullmatch(rel):
+            out.append((rel, f))
+    return out
+
+
+def _scrubbed_group_file(f: Path) -> str:
+    """导出时群聊记忆 / 群聊记录也过一遍隐私打码。"""
+    if f.name == "memory.json":
+        try:
+            return json.dumps(_mask_json(json.loads(f.read_text(encoding="utf-8"))), ensure_ascii=False, indent=1)
+        except (OSError, ValueError):
+            return "{}"
+    out = []
+    for line in f.read_text(encoding="utf-8", errors="replace").split("\n"):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            out.append(json.dumps(_mask_json(rec), ensure_ascii=False))
+    return "\n".join(out) + ("\n" if out else "")
+
+
+def _clean_group_file(name: str, raw: bytes) -> bytes | None:
+    """存档里的群聊文件：记忆要是 JSON 对象，记录逐行检查（要有 ts 和 text），看不懂的丢掉。"""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if name.endswith("memory.json"):
+        try:
+            d = json.loads(text)
+        except ValueError:
+            return None
+        return json.dumps(d, ensure_ascii=False).encode("utf-8") if isinstance(d, dict) else None
+    keep = []
+    for line in text.split("\n"):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("ts"), str) and isinstance(rec.get("text"), str):
+            keep.append(json.dumps(rec, ensure_ascii=False))
+    return ("\n".join(keep) + "\n").encode("utf-8") if keep else None
+
+
 def _scrubbed_chat(f: Path) -> str:
     """一个聊天文件过一遍隐私打码（每行的 text 和工具说明）。看不懂的行原样丢掉。
     按「\\n」分行（不用 splitlines，见 chat._read_lines），写出时转义 U+2028 这类字符。"""
@@ -341,9 +396,11 @@ def build_zip(dest: Path, source: MemoryStore | Path, *, kind: str = "export",
         finally:
             store.close()
         chat_files = sorted(f for f in paths.chats_dir().glob("*.jsonl") if _CHAT_FILE.fullmatch(f.name))
+        group_files = _group_files()
         manifest = {"app": APP_ID, "format": FORMAT, "kind": kind, "app_version": __version__,
                     "schema": SCHEMA_VERSION, "exported_at": clock.now_iso(), "language": lang,
                     "facts": facts, "chats": bool(chat_files), "chat_days": len(chat_files), "scrubbed": scrub,
+                    "groups": len({rel.split("/")[1] for rel, _ in group_files}),
                     "readme": n["readme"], "memory_md": n["memory_md"], "chats_dir": n["chats_dir"]}
         progress(t("正在打包"), 1, 3)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -360,6 +417,11 @@ def build_zip(dest: Path, source: MemoryStore | Path, *, kind: str = "export",
                     z.writestr(f"{n['chats_dir']}/{f.name}", _scrubbed_chat(f))
                 else:
                     z.write(f, f"{n['chats_dir']}/{f.name}")
+            for rel, f in group_files:
+                if scrub:
+                    z.writestr(rel, _scrubbed_group_file(f))
+                else:
+                    z.write(f, rel)
         part.replace(dest)
     progress(t("完成"), 3, 3)
     return manifest
@@ -567,6 +629,18 @@ def _stage(zip_path: Path, stage: Path, *, trusted: bool = False) -> tuple[Path,
                 dropped += n
                 if text:
                     (chats_dir / fname).write_text(text, encoding="utf-8")
+        for i in z.infolist():   # 群聊 Bot 的记忆和记录：放到 stage/groups（_swap_in 从那里换进来）
+            if not _GROUP_FILE.fullmatch(i.filename):
+                continue
+            limit = MAX_GROUP_MEMORY_BYTES if i.filename.endswith("memory.json") else MAX_CHAT_BYTES
+            if not trusted and i.file_size > limit:
+                continue
+            body = z.read(i) if trusted else _clean_group_file(i.filename, z.read(i))
+            if body is None:
+                continue
+            target = stage / i.filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
     _check_db(db)
     chats = sorted(chats_dir.glob("*.jsonl"))
     if trusted and isinstance(m.get("chat_days"), int) and len(chats) != m["chat_days"]:
@@ -589,6 +663,15 @@ def _swap_in(db: Path, chat_files: list[Path], *, exact: bool = False) -> None:
                 f.unlink()
         for f in chat_files:
             shutil.copy2(f, chats / f.name)
+    staged_groups = db.parent / "groups"   # _stage 解出来的群聊数据：有就整个换掉；换回备份时备份里没有就清空
+    has_groups = staged_groups.is_dir() and any(staged_groups.iterdir())
+    if has_groups or exact:
+        live = paths.groups_dir()
+        for d in live.iterdir() if live.is_dir() else []:
+            if d.is_dir() and re.fullmatch(r"[1-9]\d{4,11}", d.name):
+                shutil.rmtree(d)
+        if has_groups:
+            shutil.copytree(staged_groups, live, dirs_exist_ok=True)
 
 
 def restore_archive(name: str) -> None:

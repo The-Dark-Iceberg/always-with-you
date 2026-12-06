@@ -51,10 +51,9 @@ def test_deepseek_prompt_puts_time_after_memory(store, monkeypatch):
     a = chat.deepseek_system_prompt(ops)
     monkeypatch.setattr(clock, "now", lambda: datetime(2026, 11, 21, 10, 2, tzinfo=tz))
     b = chat.deepseek_system_prompt(ops)
-    assert a.index("现在时间") > a.index("一、核心画像与长期特点") > a.index("你是谁")
-    # 过了一分钟，前面一字不差的部分要盖住陪伴说明和整个稳定区（这样才能命中提示词缓存）
-    same = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
-    assert same > a.index("用户喜欢猫")
+    assert a.index("一、核心画像与长期特点") > a.index("你是谁") and "用户喜欢猫" in a
+    # 2026-12 起「现在时间」挪到最后一条用户消息里（见 test_chat_rich）：过了一分钟，系统提示一字不差，整段都能命中提示词缓存
+    assert a == b
 
 
 # ---- 3 「一起聊过」不改掉说话人 ------------------------------------------------------------

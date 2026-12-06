@@ -32,3 +32,6 @@ organizer-mcp.json
 .idea/
 .vscode/
 *.swp
+
+# NapCat（QQ 小号的第三方接入工具，决定 0015）：里面有 QQ 登录状态和第三方程序，永远不进仓库
+napcat/

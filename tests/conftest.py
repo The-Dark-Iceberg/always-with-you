@@ -8,6 +8,9 @@ import pytest
 def data_dir(tmp_path, monkeypatch):
     """每个测试都用独立的临时数据目录，绝不碰真实数据。"""
     monkeypatch.setenv("AWY_DATA_DIR", str(tmp_path / "data"))
+    from awy import chat, paths
+    monkeypatch.setattr(paths, "_groups_override", None)   # 群聊记忆的自定义文件夹：每个测试从默认开始
+    monkeypatch.setattr(chat, "AGY_CLI_DIR", tmp_path / "agy-cli")   # 清理 agy 旧会话：测试里绝不碰真实的 ~/.gemini
     from awy import i18n
     monkeypatch.setattr(i18n, "system_lang", lambda: "zh")   # 测试一律用中文，不受这台电脑的系统语言影响
     i18n.set_lang("zh")

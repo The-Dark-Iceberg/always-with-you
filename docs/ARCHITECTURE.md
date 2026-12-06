@@ -80,6 +80,9 @@ raw/YYYY-MM-DD/    原始记录
 summaries/YYYY-MM-DD/HHMM.md   每次整理用的摘要
 models/bge-m3/     向量模型（可选）
 phone/             手机接收入口的状态：批次号、去重索引、收到记录（决定 0014）
+agents/qq/usage.json        QQ 私人 Bot 今天回复了几次（按设置的时区算「今天」，决定 0015）；不存聊天内容
+agents/deepseek/models.json DeepSeek 上次拿到的模型列表 [{id, name, image}]
+agents/antigravity/models.json agy 上次报告的可用模型（每次新会话都更新）
 logs/app.log       运行日志
 ```
 
@@ -93,6 +96,43 @@ logs/app.log       运行日志
 - `paths.py`：数据目录可以被 location.json 指到别处。
 - 界面：`ui/js/app.js` 里的 showTerms（风险确认）、openGuide / renderGuide（引导）、trackForm / leaveOk（没保存提醒）、
   openArchives / moveLibrary / libJob（记忆库）；`ui/js/zones-zh.js`（时区城市中文名）。
+
+## QQ 私人 Bot（决定 0015）
+
+```
+QQ 小号（NapCat，本机）          本程序
+  HTTP 客户端 ── POST 127.0.0.1:47825/onebot（X-Signature 签名）──→ qq.QQBridge.onebot
+                                                                   ↓ 只留主人的私聊（其余丢掉）
+                                                                   ↓ 队列 → 每日上限（qq.Usage）
+                                                                   ↓ Core.chat.reply_text(via="qq")
+                                                                     （和「陪我聊聊」同一个 ChatService）
+  HTTP 服务器 ←── /send_private_msg（Bearer 访问密码，纯文字消息段）──┘
+```
+
+- 开关：`Core.set_qq_enabled` / `_start_qq` / `_stop_qq`；状态 `Core.qq_status`；界面接口 `/api/qq*`（webapi.py），
+  设置页「QQ 私人 Bot」卡片（app.js 的 qqBox / qqAct）；聊天页 `chatPoll` 补上 QQ 来的消息。
+- NapCat 由本程序管（`napcat.py` 的 NapCatRunner，设置 `qq_napcat_dir`）：`Core._start_qq` 时先写 NapCat 的
+  onebot11*.json / webui.json，再后台跑 `node.exe index.js [-q 小号]`；登录状态靠调 `get_login_info`，二维码读
+  `napcat/cache/qrcode.png`；接口 `/api/qq/napcat/{pick,start,stop,restart,webui,qr.png}`。
+- 回复方式和小工具（`qqtools.py`）：`QQBridge._take_batch` 等主人说完（input_status / friend_recall / poke 通知）→
+  `fetch_image` 收图 → `reply_fn(text, images)` → `qqtools.plan_reply` 把 `[不回] [分条] [表情包:…] [发图:…] [戳一戳]` 换成动作；
+  `qqtools.guide` 是写进系统提示的说明（`ChatService.extra_guide`），`StickerBook` 存在 `agents/qq/stickers.json`。
+  界面：左边栏「QQ 连接」→ `#qq-conn` / `#qq-private` / `#qq-group`，NapCat 管理页 `#qq-napcat`（iframe）。
+- 群聊 Bot（`groupbot.py`，决定 0017）：`QQBridge.handle` 把勾选的群交给 `GroupBot.handle`（存记录、认 @ / 回复）→
+  `respond`（冷却、每群上限、`system_prompt` 只有规则 + 人设 + 群记忆）→ DeepSeek 一问 / `GroupAcp.ask`（每群一个会话，不接记忆工具）→
+  `send_group_msg`。整理：`Scheduler.before_organize` → `Core._group_digest` → `GroupBot.organize_all`（每群更新 memory.json，
+  要点存成 episode，source=group_digest）。数据在 `groups/<群号>/`，`library.build_zip` / `_stage` / `_swap_in` 带上它。
+- QQ 画图（`draw.py`，决定 0018）：`QQBridge.handle`（私聊）/ `GroupBot.handle`（群）先问 `Drawer.handle`：有权限的画图指令
+  → 查「一次一张」和 ComfyUI 队列 → 后台线程 `ask_once` 写提示词 → `subprocess` 跑用户 Skill 的 `krea_gen.py`（不弹窗）
+  → 取 `_成图` 原样 base64 发回；群里的图经 `GroupBot.note_sent` 记进群聊记录。
+- 私聊的助手（`worker.py`，决定 0020，试验）：`QQBridge.deliver(allow_tasks=True)` 拿走她回复里的 `[交给助手:…]`
+  → `Core._helper_task` → `Worker.submit`（一次一件）→ 后台线程在单独的 agy 会话（`antigravity-worker`，全部放行）里做，
+  一直收消息到 `[完成]` / `[没做成]` → `Core._helper_done` 用 `[QQ·助手]` 让她转告、再直接发图。会话满了先关 agy 再 `delete_agy_session`。
+- 主动找主人（`proactive.py`，决定 0016）：`Proactive.tick` 每 30 秒在本机判断（跟进 / 问候 / 久未聊天 + 免打扰、没回不追、
+  每天上限）→ `Core._proactive_fire` → `ChatService.proactive_text`（提醒不存、回复存 via=qq）→ `QQBridge.deliver`。
+  状态在 `agents/qq/proactive.json`。agy 旧会话清理：`chat.cleanup_agy_sessions`（`Core._agy_cleanup_loop` 每天一次）。
+- 模型列表：`deepseek_api.py`（GET /models、关思考、带回 reasoning_content）；`chat.agy_models` / `AcpBrain.refresh_models`；
+  界面接口 `/api/brains/{brain}/models`。
 
 ## 手机（决定 0014）
 

@@ -20,6 +20,23 @@
     ];
   }
 
+  // 左边「QQ 连接」：点开后下面是三个子页（决定 0015）
+  function qqPages() {
+    return [
+      { id: "qq-conn", name: T("连接"), icon: "plug" },
+      { id: "qq-private", name: T("私人 Bot"), icon: "person" },
+      { id: "qq-group", name: T("群聊 Bot"), icon: "chat" }
+    ];
+  }
+  // 「QQ 工具」：私聊、群聊各自开哪些工具；「QQ 指令」：一页列出所有指令（决定 0018）
+  function qqToolPages() {
+    return [
+      { id: "qq-tools-private", name: T("私聊工具"), icon: "person" },
+      { id: "qq-tools-group", name: T("群聊工具"), icon: "chat" }
+    ];
+  }
+  var navQQOpen = false, navToolsOpen = false;
+
   /* ---------- 小工具 ---------- */
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   function ico(name) { return '<span class="ico" data-icon="' + name + '"></span>'; }
@@ -235,6 +252,7 @@
   render.chat = function (d) {
     var history = d[0].items, brains = d[1];
     chatPage.more = d[0].more; chatPage.cursor = history.length ? history[0].id : null; chatPage.loading = false;
+    chatPage.lastId = history.length ? history[history.length - 1].id : null;
     var who = brains.filter(function (b) { return b.id === STATUS.chatBrain; })[0];
     chatPage.images = who ? who.images : null;   // 这个大脑能不能看图：true / false / null（还不知道，发了才知道）
     chatPage.brainName = who ? who.name : "";
@@ -261,7 +279,37 @@
     return h;
   };
   /* 聊天记录很长时：只画最近 30 条，滑到顶部再自动加载更早的一页，滚动位置保持不动 */
-  var chatPage = { more: false, cursor: null, loading: false, images: null, brainName: "" };
+  var chatPage = { more: false, cursor: null, loading: false, images: null, brainName: "", lastId: null, timer: 0 };
+  /* QQ 上聊的也会出现在这里：聊天页开着时每 8 秒看一眼有没有新的（只补 QQ 来的，这里发的已经显示了） */
+  function idAfter(a, b) {
+    if (!b) return true;
+    var pa = a.split(":"), pb = b.split(":");
+    return pa[0] > pb[0] || (pa[0] === pb[0] && +pa[1] > +pb[1]);
+  }
+  function chatPoll(delay) {
+    clearTimeout(chatPage.timer);
+    if (!LIVE) return;
+    chatPage.timer = setTimeout(function () {
+      var box = document.getElementById("msgs");
+      if (!box) return;                    // 离开聊天页了：不再看
+      if (sending) { chatPoll(); return; }
+      data.chat().then(function (page) {
+        if (!document.getElementById("msgs")) return;
+        var fresh = page.items.filter(function (m) { return m.via === "qq" && idAfter(m.id, chatPage.lastId); });
+        if (page.items.length) chatPage.lastId = page.items[page.items.length - 1].id;
+        if (fresh.length) {
+          var near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+          var seps = box.querySelectorAll(".day-sep"), lastDay = seps.length ? seps[seps.length - 1].getAttribute("data-day") : null;
+          var h = "";
+          fresh.forEach(function (m) { var d = dayOf(m); if (d && d !== lastDay) { h += divider(d); lastDay = d; } h += msg(m, 0, true); });
+          box.insertAdjacentHTML("beforeend", h);
+          Sketch.init(box); loadImgs(box);
+          if (near) box.scrollTop = box.scrollHeight;
+        }
+        chatPoll();
+      }, function () { chatPoll(); });
+    }, delay == null ? 8000 : delay);
+  }
   function moreHint() {
     return '<div class="more-hint small" id="more-hint"' + (chatPage.more ? "" : " hidden") + ">" + T("往上滑，加载更早的聊天") + "</div>";
   }
@@ -320,10 +368,19 @@
   function msg(m, i, still) {
     var ai = m.role !== "me";
     return '<div class="msg ' + (ai ? "ai" : "me") + (still ? "" : " enter") + '" style="--i:' + Math.min(i || 0, 8) + '" data-sketch' + (ai ? "" : ' data-sketch-tone="soft"') + ">" +
-      '<div class="who">' + (ai ? T("陪着你") : T("我")) + "</div>" +
+      '<div class="who">' + (ai ? T("陪着你") : T("我")) + (m.via === "qq" ? ' <span class="via">QQ</span>' : "") + "</div>" +
       ((m.tools || []).map(function (t) { return '<div class="tool">' + ico("book") + esc(t) + "</div>"; }).join("")) +
       msgImgs(m.images) +
-      (m.text || ai ? '<div class="body">' + (ai ? rich(m.text) : esc(m.text).replace(/\n/g, "<br>")) + "</div>" : "") + "</div>";
+      (m.text || ai ? '<div class="body">' + (ai ? aiBody(m) : esc(m.text).replace(/\n/g, "<br>")) + "</div>" : "") + "</div>";
+  }
+  // QQ 上的回复：[不回] 显示成一行小字，[分条] 换段，表情包 / 发图 / 戳一戳显示成小标记
+  function aiBody(m) {
+    if (m.via !== "qq") return rich(m.text);
+    if (/^\s*\[不回\][\s。.…]*$/.test(m.text || "")) return '<p class="small muted">' + T("（她看了，没回）") + "</p>";
+    return rich(String(m.text || "").replace(/\[不回\]/g, "").replace(/\s*\[分条\]\s*/g, "\n\n")
+      .replace(/\[表情包[:：]\s*([^\]\n]*)\]/g, "〔" + T("表情包") + "：$1〕").replace(/\[发图[:：]\s*([^\]\n]*)\]/g, "〔" + T("图片") + "：$1〕")
+      .replace(/\[戳一戳\]/g, "〔" + T("戳了戳你") + "〕")
+      .replace(/\[记一下[:：]\s*([^\]\n]*)\]/g, "〔" + T("记下了") + "：$1〕"));
   }
   // 消息里的图片：刚发的直接用 data: 地址；聊天记录里的是「日期/编号.jpg」，要带着钥匙去后台取（loadImgs）
   function msgImgs(list) {
@@ -462,6 +519,29 @@
   };
 
   loaders.brain = function () { return data.brains(); };
+  // 模型选择：官方会换模型名，所以列表是从官方拿的（「刷新模型列表」），选的模型下架了会提示重选
+  function brainModels(b) {
+    if (!b.canRefresh && !(b.models && b.models.length)) return "";
+    var list = (b.models || []).slice(), h = "";
+    var inList = list.some(function (m) { return m.id === b.model; });
+    if (b.model && !inList && list.length) {
+      list.unshift({ id: b.model, name: b.model + (b.modelState === "legacy" ? T("（旧名字）") : T("（已下架）")) });
+    }
+    if (b.modelState === "missing") h += '<p class="small warn-text">' + T("你选的「{m}」官方已经没有了，现在先用默认模型。请从下面重新选一个。", { m: esc(b.model) }) + "</p>";
+    if (b.modelState === "legacy") h += '<p class="small warn-text">' + T("「{m}」是官方的旧名字，现在还能用，但官方已宣布停用，建议换成列表里的新模型。", { m: esc(b.model) }) + "</p>";
+    if (list.length) {
+      h += '<label class="model-pick"><span class="small">' + T("模型") + "</span>" +
+        '<span class="input-wrap" data-sketch data-sketch-tone="soft"><select class="input model-select" data-id="' + esc(b.id) + '">' +
+        list.map(function (m) { return '<option value="' + esc(m.id) + '"' + (m.id === b.model ? " selected" : "") + ">" + esc(m.name) + "</option>"; }).join("") +
+        '</select></span><span class="small">' + (b.id === "antigravity" ? T("聊天用 Low 最快；High 会先深度思考，一句话可能要几分钟。")
+          : T("聊天和整理时默认关掉深度思考，更快也更省钱。")) + "</span></label>";
+    } else {
+      h += '<p class="small">' + T("还没拿到模型列表，点「刷新模型列表」。") + "</p>";
+    }
+    if (b.canRefresh) h += '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="models-refresh" data-id="' + esc(b.id) + '">' +
+      ico("undo") + T("刷新模型列表") + "</button>";
+    return '<div class="brain-models">' + h + "</div>";
+  }
   render.brain = function (brains) {
     function nameOf(id) { var b = brains.filter(function (x) { return x.id === id; })[0]; return b ? b.name : T("未选择"); }
     var h = head(T("由谁来回答"), T("聊天在这里进行，背后的「大脑」由你选。你自己打开这些软件时，它们照常工作、看不到你的记忆。"));
@@ -482,16 +562,162 @@
         '<div class="head"><span class="logo" data-sketch="circle" data-sketch-tone="soft">' + esc(b.logo) + "</span><div><h3>" + esc(b.name) +
         '</h3><div class="small">' + esc(b.kind) + '</div></div><span class="state"><span class="dot' + dot + '"></span>' + esc(b.stateText) + "</span></div>" +
         '<p class="muted">' + esc(b.desc) + "</p>" + (tags ? '<div class="tags-row">' + tags + "</div>" : "") +
-        (b.models && b.models.length ? '<label class="model-pick"><span class="small">' + T("模型档位") + "</span>" +
-          '<span class="input-wrap" data-sketch data-sketch-tone="soft"><select class="input" id="agy-model">' +
-          b.models.map(function (m) { return '<option value="' + esc(m.id) + '"' + (m.id === b.model ? " selected" : "") + ">" + esc(m.name) + "</option>"; }).join("") +
-          '</select></span><span class="small">' + T("聊天用 Low 最快；High 会先深度思考，一句话可能要几分钟。") + "</span></label>" : "") +
+        brainModels(b) +
         '<div class="actions">' + acts + "</div></div>";
     });
     h += "</div>";
     return h + '<p class="small section">' + T("订阅制的 AI 会用你自己的账号和额度。把这个软件分享给别人时，对方需要用自己的账号登录自己的工具。") + "</p>";
   };
 
+  function qqLoad() { return LIVE ? A.get("/api/qq") : Promise.resolve(M.qq); }
+  loaders["qq-conn"] = loaders["qq-private"] = loaders["qq-group"] = qqLoad;
+  loaders["qq-tools-private"] = loaders["qq-tools-group"] = loaders["qq-commands"] = qqLoad;
+  render["qq-tools-private"] = function (st) {
+    return head(T("私聊工具"), T("私人 Bot 在和你私聊时能用哪些工具。每样单独开关，马上生效。")) +
+      '<section class="card section" data-sketch><div id="qq-box" data-view="tools-private">' + qqToolsPrivateBox(st) + "</div></section>";
+  };
+  render["qq-tools-group"] = function (st) {
+    return head(T("群聊工具"), T("群聊 Bot 在群里能用哪些工具。和私聊的开关分开，马上生效。")) +
+      '<section class="card section" data-sketch><div id="qq-box" data-view="tools-group">' + qqToolsGroupBox(st) + "</div></section>";
+  };
+  render["qq-commands"] = function (st) {
+    return head(T("QQ 指令"), T("在 QQ 里发这些指令，程序直接处理，不交给 AI 聊天，也不存进聊天记录。")) +
+      '<div id="qq-box" data-view="commands">' + qqCommandsBox(st) + "</div>" +
+      '<section class="card section" data-sketch><h2 style="margin-bottom:4px">' + T("谁能在群里画图") + '</h2><div id="qq-draw-users"><p class="small">' + T("正在读取…") + "</p></div></section>";
+  };
+  render["qq-conn"] = function (st) {
+    return head(T("连接"), T("QQ 小号通过 NapCat 接进来。")) +
+      '<section class="card section" data-sketch><div id="qq-box" data-view="conn">' + qqConnBox(st) + "</div></section>";
+  };
+  render["qq-private"] = function (st) {
+    return head(T("私人 Bot"), T("只和你（主人）私聊，和「陪我聊聊」是同一段对话，能用你的记忆。")) +
+      '<section class="card section" data-sketch><div id="qq-box" data-view="private">' + qqPrivateBox(st) + "</div></section>";
+  };
+  render["qq-group"] = function (st) {
+    return head(T("群聊 Bot"), T("在你勾选的群里，被 @ 或有人回复她时说话。用单独的人设和每个群自己的记忆，读不到你的私人记忆。")) +
+      '<section class="card section" data-sketch><div id="qq-box" data-view="group">' + qqGroupBox(st) + "</div></section>" +
+      '<section class="card section" data-sketch><h2 style="margin-bottom:4px">' + T("群") + '</h2><div id="qq-groups"><p class="small">' + T("正在读取…") + "</p></div></section>";
+  };
+  function qqGroupBox(st) {
+    if (!st) return '<p class="small">' + T("正在读取…") + "</p>";
+    var g = st.group || {}, h = "";
+    if (!st.enabled) h += '<p class="small" style="color:var(--warm)">' + T("QQ 私人 Bot 还没打开：在「连接」里打开。群聊 Bot 用的是同一个小号。") + "</p>";
+    h += phoneField(T("群聊 Bot"), sw("qqt-groupEnabled", g.enabled, T("打开群聊 Bot")),
+      T("只管下面勾选的群；没勾的群的消息照旧直接丢掉，不存也不交给 AI。不会主动说自己是 AI，有人认真问时也不会说谎说自己是真人。"));
+    h += phoneField(T("人设"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><textarea class="textarea" id="qq-group-persona" rows="3" placeholder="' +
+      esc(T("空着就是默认：一个普通群友，性格温和、有点幽默，说话自然简短。")) + '">' + esc(g.persona || "") + "</textarea></span>",
+      T("和私人 Bot 的人设分开。写她在群里是什么样的人、怎么说话。"));
+    var brains = [["", T("和私人 Bot 用同一个 AI")], ["antigravity", "Google Antigravity"], ["deepseek", "DeepSeek API"]];
+    h += phoneField(T("群里用哪个 AI"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><select class="input" id="qq-group-brain">' +
+      brains.map(function (b) { return '<option value="' + b[0] + '"' + (b[0] === (g.brain || "") ? " selected" : "") + ">" + esc(b[1]) + "</option>"; }).join("") + "</select></span>",
+      T("只是选用哪个 AI 模型（比如都用 Antigravity 的订阅额度）；人设、会话、记忆都和私人 Bot 分开。Antigravity 每个群一个单独的会话，不带你的记忆工具。"));
+    var numIn = function (id, v, max) {
+      return '<span class="input-wrap" data-sketch data-sketch-tone="soft" style="width:100px"><input class="input" type="number" id="' + id + '" min="0" max="' + max + '" value="' + esc(v) + '"></span>';
+    };
+    h += phoneField(T("每个群每天最多回"), numIn("qq-group-limit", g.dailyLimit, 1000), T("用完了就不说话（不会在群里说「次数用完了」）。"));
+    h += phoneField(T("同一个人连着叫"), '<div class="avatar-row">' + numIn("qq-group-cool", g.cooldown, 3600) + '<span class="small">' + T("秒内只理一次") + "</span></div>",
+      T("防止有人一直 @ 她刷你的额度。"));
+    h += '<div class="avatar-row"><button class="btn primary" data-sketch data-act="qq-group-save">' + ico("check") + T("保存这几项") + "</button></div>";
+    h += phoneField(T("主人"), st.owner ?
+      '<p class="small">' + T("她认得你的主号 {qq}：你在群里说话会标成「主人」，你叫她不受冷却限制。", { qq: '<span class="mono">' + esc(st.owner) + "</span>" }) + "</p>" :
+      '<p class="small" style="color:var(--warm)">' + T("还没填主人的 QQ 号：在「私人 Bot」里填，她才认得你。") + "</p>",
+      T("群里管她的指令（/close、/silence 这些）和画图指令在左边「QQ 指令」里；看图、表情包、戳一戳这些在「QQ 工具 → 群聊工具」里。"));
+    h += phoneField(T("写进你的记忆"), sw("qqt-groupDigest", g.digest, T("群里和你有关的要点，整理进你的记忆")),
+      T("单向：每次整理记忆时，各群先整理自己的记忆，再把「你可能想知道的事」交给你的记忆。群聊 Bot 永远读不到你的记忆。"));
+    h += '<h3 class="qq-h3">' + T("群聊记忆") + "</h3>";
+    h += phoneField(T("放在哪"), '<div><p class="small mono">' + esc(g.dir || "") + "</p>" +
+      '<div class="avatar-row qq-nc-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-folder">' + ico("folder") + T("换文件夹") + "</button>" +
+      (g.customDir ? '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-folder-reset">' + ico("undo") + T("搬回默认位置") + "</button>" : "") +
+      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-export">' + ico("download") + T("导出") + "</button></div></div>",
+      T("换文件夹时会把所有群的记忆和记录整个搬过去（在你选的位置里建一个「AlwaysWithYou-QQ群聊记忆」）。导出是一个压缩包，放在「文档」里，每个群一份看得懂的记忆，隐私会打码。"));
+    h += phoneField(T("群聊记录留多久"), '<div class="avatar-row">' + numIn("qq-group-keep", g.keepMonths, 60) + '<span class="small">' + T("个月（0 = 一直留）") + "</span></div>",
+      T("群里人多、消息多的话占地方。超过的记录会删掉，整理好的记忆清单不删。改短后点「保存这几项」会马上清理。"));
+    h += phoneField(T("每个群的记忆上限"), '<div class="avatar-row">' + numIn("qq-group-maxfacts", g.maxFacts, 200) + '<span class="small">' + T("条（10~200）") + "</span></div>",
+      T("满了以后，整理时删掉最旧、最不重要的。上限越大，每次在群里说话带的记忆越多，也越费额度。"));
+    h += '<div class="avatar-row"><button class="btn primary" data-sketch data-act="qq-group-save">' + ico("check") + T("保存这几项") + "</button></div>";
+    if (g.lastError) h += '<p class="small" style="color:var(--warm)">' + esc(g.lastError) + "</p>";
+    return h;
+  }
+  function groupsLoad() {
+    var box = document.getElementById("qq-groups");
+    if (!box) return;
+    (LIVE ? A.get("/api/qq/groups") : Promise.resolve(M.qqGroups)).then(groupsShow, function (e) { box.innerHTML = '<p class="small">' + esc(e.message || e) + "</p>"; });
+  }
+  function groupsShow(d) {
+    var box = document.getElementById("qq-groups");
+    if (!box || !d) return;
+    if (!d.groups.length) {
+      box.innerHTML = '<p class="small">' + T("还列不出群：确认 NapCat 已经登录小号，并且小号加了群。") + "</p>";
+      return;
+    }
+    box.innerHTML = '<p class="small">' + T("勾上的群：她会存下群消息（只给这个群自己的记忆用），被 @ 或被回复时说话。") + "</p>" +
+      d.groups.map(function (g) {
+        var id = esc(g.id);
+        return '<div class="grp' + (g.on ? " on" : "") + '"><label class="grp-head"><input type="checkbox" class="grp-on" data-id="' + id + '"' + (g.on ? " checked" : "") + "> " +
+          "<b>" + esc(g.name) + '</b> <span class="small mono">' + id + "</span>" + (g.members ? ' <span class="small">' + T("{n} 人", { n: g.members }) + "</span>" : "") + "</label>" +
+          (g.on ? '<div class="avatar-row qq-nc-row"><span class="small">' + T("记忆 {n} 条 · 今天回了 {k} 次", { n: g.facts, k: g.today }) +
+            (g.size ? " · " + T("占 {mb} MB", { mb: (g.size / 1048576).toFixed(g.size < 1048576 ? 2 : 1) }) : "") + "</span>" +
+            (g.fully || g.closed || g.silentUntil ? '<span class="small" style="color:var(--warm)">' +
+              (g.fully ? T("你用 /fully close 完全关闭了（不读也不回）") : g.closed ? T("你用 /close 关掉了") : T("安静到 {t}", { t: esc(g.silentUntil) })) + "</span>" +
+              '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-open" data-id="' + id + '">' + ico("undo") + T("让她回来") + "</button>" : "") +
+            '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-mem" data-id="' + id + '">' + ico("book") + T("看记忆") + "</button>" +
+            '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-org" data-id="' + id + '">' + ico("spark") + T("现在整理") + "</button>" +
+            '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-clear" data-id="' + id + '">' + ico("close") + T("清空这个群的记忆") + "</button></div>" +
+            '<div class="grp-mem" id="grp-mem-' + id + '"></div>' : "") + "</div>";
+      }).join("");
+    Sketch.init(box);
+  }
+  function groupMemShow(gid, d) {
+    var el = document.getElementById("grp-mem-" + gid);
+    if (!el) return;
+    el.innerHTML = d.facts.length ? '<ul class="qq-todos">' + d.facts.map(function (f) {
+      return '<li><span class="small">' + esc(f.kind || "") + "</span> " + esc(f.text) + "</li>";
+    }).join("") + "</ul>" + (d.organizedTo ? '<p class="small">' + T("整理到 {t}", { t: esc(String(d.organizedTo).replace("T", " ").slice(0, 16)) }) + "</p>" : "")
+      : '<p class="small">' + T("还没有记忆：群里有消息以后，下次整理记忆时会整理，也可以点「现在整理」。") + "</p>";
+  }
+  function groupAct(act, b) {
+    var gid = b.getAttribute("data-id");
+    if (act === "qq-group-save") {
+      var el = function (id) { return document.getElementById(id); }, num = function (id) { var n = parseInt(el(id).value, 10); return isNaN(n) ? 0 : n; };
+      A.post("/api/qq", { groupPersona: el("qq-group-persona").value, groupBrain: el("qq-group-brain").value,
+        groupDailyLimit: num("qq-group-limit"), groupCooldown: num("qq-group-cool"),
+        groupKeepMonths: num("qq-group-keep"), groupMaxFacts: num("qq-group-maxfacts") }).then(function (st) { qqShow(st); groupsLoad(); toast(T("已保存")); }, fail);
+    }
+    if (act === "qq-grp-folder" || act === "qq-grp-folder-reset") {
+      var go4 = act === "qq-grp-folder-reset" ? ask(T("把群聊记忆搬回默认位置？"), "<p>" + T("会把所有群的记忆和记录搬回程序的数据文件夹。") + "</p>") : Promise.resolve(true);
+      go4.then(function (ok) {
+        if (!ok) return;
+        b.disabled = true;
+        A.post("/api/qq/groups/folder", act === "qq-grp-folder-reset" ? { reset: true } : {}).then(function (r) {
+          b.disabled = false;
+          if (!r.cancelled) { qqShow(r); toast(T("搬好了")); }
+        }, function (e) { b.disabled = false; fail(e); });
+      });
+    }
+    if (act === "qq-grp-export") {
+      b.disabled = true;
+      A.post("/api/qq/groups/export").then(function (r) { b.disabled = false; toast(r.message); }, function (e) { b.disabled = false; fail(e); });
+    }
+    if (act === "qq-grp-open") A.post("/api/qq/groups/" + gid + "/open").then(function (d) { groupsShow(d); toast(T("她回来了")); }, fail);
+    if (act === "qq-grp-mem") A.get("/api/qq/groups/" + gid + "/memory").then(function (d) { groupMemShow(gid, d); }, fail);
+    if (act === "qq-grp-org") {
+      b.disabled = true; toast(T("正在整理这个群的记忆……"));
+      A.post("/api/qq/groups/" + gid + "/organize").then(function (d) { b.disabled = false; groupMemShow(gid, d); toast(T("整理好了")); }, function (e) { b.disabled = false; fail(e); });
+    }
+    if (act === "qq-grp-clear") {
+      ask(T("清空这个群的记忆？"), "<p>" + T("会删掉这个群的记忆和存下的群消息，删了找不回来。已经整理进你个人记忆的要点不受影响。") + "</p>").then(function (ok) {
+        if (ok) A.post("/api/qq/groups/" + gid + "/clear").then(function () { groupsLoad(); toast(T("已清空")); }, fail);
+      });
+    }
+  }
+  // NapCat 管理页放进软件里（只许本机地址）；万一显示不正常，可以用浏览器打开
+  loaders["qq-napcat"] = function () { return LIVE ? A.get("/api/qq/napcat/webui-url") : Promise.resolve({ url: "" }); };
+  render["qq-napcat"] = function (d) {
+    var right = '<div class="avatar-row"><a class="btn quiet" data-sketch data-sketch-tone="soft" href="#qq-conn">' + ico("arrow-left") + T("返回") + "</a>" +
+      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-nc-webui">' + ico("globe") + T("用浏览器打开") + "</button></div>";
+    return head(T("NapCat 管理页"), "", right) + (d.url ? '<iframe class="napcat-frame" src="' + esc(d.url) + '" title="NapCat"></iframe>' :
+      '<section class="card section" data-sketch><p>' + T("NapCat 管理页还没准备好：先在「连接」里启动 NapCat。") + "</p></section>");
+  };
   loaders.settings = function () {
     return Promise.all([data.settings(), data.library()]).then(function (r) { r[0].library = r[1]; return r[0]; });
   };
@@ -581,7 +807,23 @@
   /* ---------- 边栏 ---------- */
   function renderNav(cur) {
     var nav = document.getElementById("nav"), h = "";
+    var inQQ = /^qq-(conn|private|group|napcat)$/.test(cur || ""), inTools = String(cur || "").indexOf("qq-tools-") === 0;
+    if (inQQ) navQQOpen = true;
+    if (inTools) navToolsOpen = true;
+    function navGroup(act, icon, name, active, open, subs) {
+      var g = '<button type="button" class="nav-group' + (active ? " on" : "") + '" data-act="' + act + '" aria-expanded="' + open + '" title="' + esc(name) + '">' +
+        ico(icon) + '<span class="label">' + name + '</span><span class="caret label" aria-hidden="true">' + (open ? "▾" : "▸") + "</span></button>";
+      if (open) g += '<div class="nav-sub">' + subs.map(function (q) {
+        return '<a href="#' + q.id + '" title="' + esc(q.name) + '" class="' + (q.id === cur || (q.id === "qq-conn" && cur === "qq-napcat") ? "on" : "") + '">' + ico(q.icon) + '<span class="label">' + q.name + "</span></a>";
+      }).join("") + "</div>";
+      return g;
+    }
     pages().forEach(function (p) {
+      if (p.id === "settings") {   // QQ 的几项放在「设置」上面
+        h += navGroup("nav-qq", "link", T("QQ 连接"), inQQ, navQQOpen, qqPages());
+        h += navGroup("nav-qqtools", "box", T("QQ 工具"), inTools, navToolsOpen, qqToolPages());
+        h += '<a href="#qq-commands" title="' + esc(T("QQ 指令")) + '" class="' + (cur === "qq-commands" ? "on" : "") + '">' + ico("pencil") + '<span class="label">' + T("QQ 指令") + "</span></a>";
+      }
       h += '<a href="#' + p.id + '" title="' + esc(p.name) + '" class="' + (p.id === cur ? "on" : "") + '">' + ico(p.icon) + '<span class="label">' + p.name + "</span></a>";
     });
     // 「设置」下面：主题（铅笔手绘 / 液态玻璃，决定 0013）。液态玻璃暂时关闭时不显示这个入口
@@ -622,12 +864,13 @@
       var msgs = document.getElementById("msgs");
       if (msgs) {
         applyWallpaper(); msgs.scrollTop = msgs.scrollHeight;
-        pending.length = 0; loadImgs(msgs);
+        pending.length = 0; loadImgs(msgs); chatPoll();
         msgs.addEventListener("scroll", function () { if (msgs.scrollTop < 80) loadOlder(); }, { passive: true });
         if (LIVE) A.post("/api/chat/warmup").catch(function () {});
       }
       if (id === "settings") { trackForm(app, saveSettings); fillZones("set-tz"); }
-      if (id === "settings" && LIVE) { pollModel(); extStatus(); phoneRefresh(); }   // 下载进行中时，回到设置页能接着看到进度
+      if (id === "settings" && LIVE) { pollModel(); extStatus(); phoneRefresh(); }
+      if (/^qq-(conn|private|group|tools-private|tools-group|commands)$/.test(id)) { if (LIVE) qqShow(r[1]); else stickersLoad(); groupsLoad(); drawUsersLoad(); }   // 下载进行中时，回到设置页能接着看到进度
     }).catch(function (e) {
       app.innerHTML = head(T("出错了"), esc(e.message || e)) + '<button class="btn primary" data-sketch data-act="retry">' + ico("undo") + T("再试一次") + "</button>";
       Sketch.init(app);
@@ -751,6 +994,416 @@
     if (act === "phone-unpair") {
       ask(T("取消这台手机的配对？"), "<p>" + T("取消后它传来的数据电脑不再收。已经收到的数据和整理出的记忆不受影响。以后想用，在手机上重新配对就行。") + "</p>")
         .then(function (ok) { if (ok) A.post("/api/phone/unpair", { id: b.getAttribute("data-id") }).then(phoneShow, fail); });
+    }
+  }
+
+  /* ---------- QQ 私人 Bot（决定 0015）---------- */
+  function qqConnBox(st) {
+    if (!st) return '<p class="small">' + T("正在读取…") + "</p>";
+    var on = !!st.enabled, h = "", nc = st.napcat || {}, managed = !!nc.dir;
+    var ncState = { off: T("NapCat 没在运行"), starting: T("NapCat 正在启动…"), scan: T("请用小号的手机 QQ 扫下面的二维码"),
+      scanned: T("已扫码，请在手机 QQ 上点确认"), exited: T("NapCat 退出了"),
+      online: T("已连上（小号 {id}）", { id: esc(nc.napcatSelfId || "?") }),
+      external: T("已连上（小号 {id}，NapCat 是你自己开的）", { id: esc(nc.napcatSelfId || "?") }) };
+    var good = managed ? (nc.phase === "online" || nc.phase === "external") : st.receiving;
+    var state = !on ? T("已关闭") : st.error ? T("没能打开") : !st.running ? T("正在打开…") :
+      managed ? ncState[nc.phase] || nc.phase :
+      st.receiving ? T("已连上（小号 {id}）", { id: esc(st.selfId || "?") }) : T("已打开，等 NapCat 发消息过来");
+    h += phoneField(T("QQ 私人 Bot"), '<div><div class="avatar-row"><span class="dot' + (on && st.running && good ? "" : on ? " warn" : " off") + '"></span><span>' + state + "</span>" +
+      '<button class="btn ' + (on ? "quiet" : "primary") + '" data-sketch' + (on ? ' data-sketch-tone="soft"' : "") + ' data-act="qq-toggle">' +
+      ico(on ? "pause" : "play") + (on ? T("关闭") : T("打开")) + "</button></div>" +
+      (st.error ? '<p class="small" style="color:var(--warm)">' + esc(st.error) + "</p>" : "") +
+      (st.lastError ? '<p class="small" style="color:var(--warm)">' + esc(st.lastError) + "</p>" : "") + "</div>",
+      T("用你自己的 QQ 小号，通过 NapCat（第三方工具）接进来，在手机 QQ 上也能和 AI 聊天。只回复「主人」的私聊，和「陪我聊聊」是同一段对话；群消息和其他人的消息直接丢掉，不存也不交给 AI。") + "<br>" +
+      '<span style="color:var(--warm)">' + T("这种接入方式可能违反 QQ 用户协议，账号可能被限制甚至封号：请只用小号。") + "</span>");
+    h += napcatField(st, on);
+    h += phoneField(T("NapCat 的地址"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><input class="input mono" id="qq-api" value="' + esc(st.apiUrl || "") + '"></span>',
+      T("NapCat「HTTP 服务器」的地址，只能是本机（127.0.0.1）。改了要点下面的「保存」。"));
+    h += '<div class="avatar-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-save">' + ico("check") + T("保存") + "</button></div>";
+    h += phoneField(T("访问密码"), '<div class="avatar-row">' + (st.hasToken ?
+      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-token-copy">' + ico("check") + T("复制访问密码") + "</button>" +
+      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-token-new">' + ico("undo") + T("换一个新的") + "</button>" :
+      '<button class="btn primary" data-sketch data-act="qq-token-new">' + ico("check") + T("生成访问密码") + "</button>") + "</div>",
+      managed ? T("NapCat 和本程序之间用它互相确认身份。由本程序管 NapCat 时会自动填进 NapCat，不用复制；换了新的会自动重启 NapCat。") :
+      T("NapCat 和本程序之间用它互相确认身份，两边要填同一个。换了新的以后，NapCat 那边也要改。"));
+    if (!managed) h += phoneField(T("NapCat 里怎么设置"), '<ol class="small qq-steps">' +
+      "<li>" + T("在 NapCat 管理页面的「网络配置」里新建「HTTP 服务器」：主机 127.0.0.1，端口 3000，Token 填上面的访问密码。") + "</li>" +
+      "<li>" + T("再新建「HTTP 客户端」：地址 {url}，Token 填同一个访问密码，消息格式选 array。", { url: "<code>http://127.0.0.1:" + esc(st.listenPort) + "/onebot</code>" }) + "</li>" +
+      "<li>" + T("NapCat 的管理页面只允许本机访问，并改一个强密码（暴露到公网的话，别人能用你的小号发消息）。") + "</li>" +
+      "<li>" + T("都填好后点下面的「测试」：会问 NapCat 登录的是谁，再给主人发一句「连上了」。") + "</li></ol>", "");
+    h += '<div class="avatar-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-test">' + ico("send") + T("测试") + "</button></div>";
+    return h;
+  }
+  function qqPrivateBox(st) {
+    if (!st) return '<p class="small">' + T("正在读取…") + "</p>";
+    var h = "", tl = st.tools || {};
+    if (!st.enabled) h += '<p class="small" style="color:var(--warm)">' + T("QQ 私人 Bot 还没打开：在「连接」里打开。") + "</p>";
+    h += phoneField(T("主人的 QQ 号"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><input class="input" id="qq-owner" inputmode="numeric" value="' + esc(st.owner || "") + '" placeholder="' + esc(T("你的大号")) + '"></span>',
+      T("只回这个号发来的私聊。NapCat 那边登录小号，这里填你自己的大号。"));
+    var brains = [["", T("跟「陪我聊聊」一样")], ["antigravity", "Google Antigravity"], ["deepseek", "DeepSeek API"]];
+    h += phoneField(T("QQ 上由谁回答"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><select class="input" id="qq-brain">' +
+      brains.map(function (b) { return '<option value="' + b[0] + '"' + (b[0] === (st.brain || "") ? " selected" : "") + ">" + esc(b[1]) + "</option>"; }).join("") + "</select></span>",
+      T("模型在「由谁来回答」里选。Antigravity 用订阅额度，一句话要等 10~40 秒；DeepSeek 几秒就回，按用量付费。"));
+    h += phoneField(T("每天最多回复"), '<div class="avatar-row"><span class="input-wrap" data-sketch data-sketch-tone="soft"><input class="input" id="qq-limit" type="number" min="0" max="10000" value="' + esc(st.dailyLimit) + '"></span>' +
+      '<span class="small">' + T("今天已回 {n} 次", { n: st.repliesToday || 0 }) + "</span></div>",
+      T("防止额度被刷光。用完后只回一句固定的话，第二天（按你设的地区算）自动恢复。"));
+    h += '<div class="avatar-row"><button class="btn primary" data-sketch data-act="qq-save">' + ico("check") + T("保存这几项") + "</button></div>";
+    h += '<h3 class="qq-h3">' + T("回复方式") + "</h3>";
+    h += phoneField(T("自己决定怎么回"), sw("qqt-selfDecide", tl.selfDecide, T("让她自己决定回不回、要不要分几条发")),
+      T("她觉得不用回（比如你只回了个「嗯」）就不回；想像真人一样一句一句发，就分几条发。不管回不回，这一次都已经用了一次 AI。"));
+    h += '<h3 class="qq-h3">' + T("主动找你") + "</h3>";
+    var pr = st.proactive || {}, timeIn = function (id, v) {
+      return '<span class="input-wrap" data-sketch data-sketch-tone="soft"><input class="input" type="time" id="' + id + '" value="' + esc(v || "") + '"></span>';
+    }, numIn = function (id, v, min, max) {
+      return '<span class="input-wrap" data-sketch data-sketch-tone="soft" style="width:90px"><input class="input" type="number" id="' + id + '" min="' + min + '" max="' + max + '" value="' + esc(v) + '"></span>';
+    };
+    h += '<p class="small">' + T("程序在电脑上看「有没有到点的事」，真到点了才叫醒她写一条（不会隔一会儿就问 AI，不白花额度）。她觉得没必要也可以不发。") + "</p>";
+    h += phoneField(T("跟进"), sw("qqt-followups", tl.followups, T("她记下要跟进的事，到点来找你")),
+      T("比如你说明天考试，她会记下「明天下午问问考得怎么样」。记下的事在下面能看到，也能删。"));
+    h += phoneField(T("早上问候"), '<div class="avatar-row qq-nc-row">' + sw("qqt-morning", tl.morning, "") + timeIn("qq-morning-at", tl.morningAt) + "</div>",
+      T("到点后 3 小时内（电脑开着、程序开着）发一次；刚聊过就跳过。"));
+    h += phoneField(T("晚上问候"), '<div class="avatar-row qq-nc-row">' + sw("qqt-evening", tl.evening, "") + timeIn("qq-evening-at", tl.eveningAt) + "</div>", "");
+    h += phoneField(T("很久没聊"), '<div class="avatar-row qq-nc-row">' + sw("qqt-idle", tl.idle, "") + numIn("qq-idle-hours", tl.idleHours, 1, 72) +
+      '<span class="small">' + T("小时没说话就来问一句") + "</span></div>", T("同一段沉默只问一次。"));
+    h += phoneField(T("免打扰"), '<div class="avatar-row qq-nc-row">' + timeIn("qq-quiet-from", tl.quietFrom) + "<span>~</span>" + timeIn("qq-quiet-to", tl.quietTo) + "</div>",
+      T("这段时间不主动找你（按「设置」里的地区算时间）。可以跨午夜。"));
+    h += phoneField(T("每天最多主动"), '<div class="avatar-row">' + numIn("qq-pro-max", tl.proactiveMax, 0, 20) +
+      '<span class="small">' + T("今天主动找了 {n} 次", { n: pr.sentToday || 0 }) + "</span></div>",
+      (pr.awaiting ? '<span style="color:var(--warm)">' + T("上一条主动消息你还没回：在你回之前她不会再主动找你。") + "</span> " : "") +
+      T("上一条你没回，她就不再追着发。主动消息也算进每天回复次数。"));
+    h += '<div class="avatar-row"><button class="btn primary" data-sketch data-act="qq-save">' + ico("check") + T("保存时间和次数") + "</button></div>";
+    if ((pr.todos || []).length) {
+      h += phoneField(T("她记下的事"), '<ul class="qq-todos">' + pr.todos.map(function (x) {
+        return "<li><span class=\"mono small\">" + esc(String(x.at).replace("T", " ").slice(0, 16)) + "</span> " + esc(x.text) +
+          ' <button class="btn quiet" data-act="qq-todo-del" data-id="' + esc(x.id) + '">' + ico("close") + T("删掉") + "</button></li>";
+      }).join("") + "</ul>", "");
+    }
+    h += '<p class="small section">' + T("看图、表情包、戳一戳、发图片、画图这些工具在左边「QQ 工具 → 私聊工具」里开关。") + "</p>";
+    return h;
+  }
+  function qqToolsPrivateBox(st) {
+    if (!st) return '<p class="small">' + T("正在读取…") + "</p>";
+    var h = "", tl = st.tools || {}, d = st.draw || {};
+    if (!st.enabled) h += '<p class="small" style="color:var(--warm)">' + T("QQ 私人 Bot 还没打开：在「连接」里打开。") + "</p>";
+    h += phoneField(T("看图片"), sw("qqt-receiveImages", tl.receiveImages, T("你发的图片和表情包交给她看")),
+      T("关掉的话，她只知道你发了一张图片。看图比看文字费额度。"));
+    h += phoneField(T("戳一戳"), sw("qqt-poke", tl.poke, T("你戳她，她会知道；她也会戳你")), T("只认私聊里戳她；在群里戳她归「群聊工具」管。"));
+    h += phoneField(T("表情包"), '<div>' + sw("qqt-stickers", tl.stickers, T("从你的表情包文件夹里挑着发")) +
+      folderRow("stickers", tl.stickerDir) + '<div id="qq-stickers"></div></div>',
+      T("最多认 50 张。她看图起名、分类以后，聊天时只把「分类」告诉她，挑哪张由程序在电脑上按名字找，不额外花额度。群聊工具也用这个文件夹。"));
+    h += phoneField(T("发图片"), '<div>' + sw("qqt-sendImages", tl.sendImages, T("从你指定的文件夹里找图片发给你")) +
+      folderRow("images", tl.imageDir) + "</div>",
+      T("她只能发这个文件夹里的图片（按文件名找），文件夹外面的一律发不了。群聊工具也用这个文件夹。"));
+    h += phoneField(T("画图"), sw("qqt-draw", d.enabled, T("你发画图指令，她用电脑上的 ComfyUI 画好发给你")),
+      T("私聊里只有你能用。指令、尺寸、次数在「QQ 指令」里设。画的时候电脑会很忙。"));
+    h += phoneField(T("跟进"), '<p class="small">' + T("在「私人 Bot → 主动找你」里开关。") + "</p>", "");
+    var hp = tl.helper || {}, hl = hp.last || {};
+    var hm = tl.helperModel || "", models = tl.agyModels || [];
+    if (hm && !models.some(function (m) { return m.id === hm; })) models = [{ id: hm, name: hm }].concat(models);
+    var modelSel = models.length ? '<span class="input-wrap" data-sketch data-sketch-tone="soft" style="max-width:260px"><select class="input" id="qq-helper-model">' +
+      models.map(function (m) { return '<option value="' + esc(m.id) + '"' + (m.id === hm ? " selected" : "") + ">" + esc(m.name) + "</option>"; }).join("") + "</select></span>" :
+      '<p class="small">' + esc(hm) + "</p>";
+    h += phoneField(T("助手"), '<div>' + sw("qqt-fullAccess", tl.fullAccess, T("给她配一个能用电脑的助手（试验）")) +
+      (tl.fullAccess && tl.helperWhy ? '<p class="small" style="color:var(--warm)">' + esc(tl.helperWhy) + "</p>" : "") +
+      (hp.busy ? '<p class="small">' + T("助手正在做：{task}（{s} 秒）", { task: esc(hp.task), s: hp.seconds }) + "</p>" :
+        (hl.task ? '<p class="small">' + T("上一件（{at}）：{task} · {r}", { at: esc(hl.at), task: esc(hl.task), r: hl.ok ? T("做完了") : esc(T("没做成：") + (hl.reason || "")) }) + "</p>" : "")) + "</div>",
+      '<span style="color:var(--warm)">' + T("私聊里你让她画图、找文件、跑脚本时，她把事情写清楚交给助手（单独一个 Antigravity 会话，能用你装的技能）；助手做完，她来告诉你，图片直接发过来。画图时你们照样能聊。风险：助手能动你电脑上的任何文件；网页、转发的消息里藏的坏指令也可能借她的嘴交给助手。她自己的聊天和群聊还是动不了电脑。") + "</span>");
+    h += phoneField(T("助手用的模型"), modelSel, T("助手单独用这个 Antigravity 模型，括号里是思考强度（Low 快、省额度）。默认 Gemini 4 Neon (Low)，画图审美好。和聊天用的模型分开。"));
+    return h;
+  }
+  function qqToolsGroupBox(st) {
+    if (!st) return '<p class="small">' + T("正在读取…") + "</p>";
+    var h = "", g = st.group || {}, d = st.draw || {};
+    if (!g.enabled) h += '<p class="small" style="color:var(--warm)">' + T("群聊 Bot 还没打开：在「QQ 连接 → 群聊 Bot」里打开。") + "</p>";
+    h += phoneField(T("看图片"), sw("qqt-groupReceiveImages", g.receiveImages, T("叫她的那条消息里的图片交给她看")),
+      T("只看 @ 她、回复她那一条里的图，别的群消息里的图不看。看图比看文字费额度。"));
+    h += phoneField(T("表情包"), sw("qqt-groupStickers", g.stickers, T("群里也发表情包")), T("用「私聊工具」里的表情包文件夹。"));
+    h += phoneField(T("戳一戳"), sw("qqt-groupPoke", g.poke, T("群里戳一戳")),
+      T("她可以戳叫她的人；有人在群里戳她，也算叫她（和被 @ 一样有冷却、算次数）。"));
+    h += phoneField(T("发图片"), sw("qqt-groupSendImages", g.sendImages, T("群里也从发图文件夹里找图片发")),
+      '<span style="color:var(--warm)">' + T("用「私聊工具」里的同一个文件夹，发出去群里所有人都看得到，放进去的图要自己把关。") + "</span>");
+    h += phoneField(T("画图"), sw("qqt-groupDraw", d.groupEnabled, T("群里能用画图指令")),
+      T("只有你，和你在「QQ 指令」里给某个群授权的人能用（只能在那个群里）。别人发了就是普通消息。"));
+    h += phoneField(T("跟进"), '<p class="small">' + T("群里不适用：她记下要跟进的事，只会在私聊里找你。") + "</p>", "");
+    return h;
+  }
+  // 指令表：一行一条，左边指令、中间说明、右边（可选）开关
+  function cmdRows(rows) {
+    return '<div class="cmd-list">' + rows.map(function (r) {
+      return '<div class="cmd-row"><span class="cmd">' + r[0] + '</span><span class="cmd-desc">' + r[1] + "</span>" +
+        (r[2] ? '<span class="cmd-sw">' + r[2] + "</span>" : "") + "</div>";
+    }).join("") + "</div>";
+  }
+  function cmdCard(title, sub, body, side) {
+    return '<section class="card section cmd-card" data-sketch><div class="cmd-head"><div><h2>' + title + "</h2>" +
+      (sub ? '<p class="small">' + sub + "</p>" : "") + "</div>" + (side ? '<div class="cmd-side">' + side + "</div>" : "") + "</div>" + body + "</section>";
+  }
+  function qqCommandsBox(st) {
+    if (!st) return '<section class="card section" data-sketch><p class="small">' + T("正在读取…") + "</p></section>";
+    var h = "", g = st.group || {}, d = st.draw || {}, names = d.names || {}, tl = st.tools || {}, hp = tl.helper || {};
+    var off = function (text) { return '<p class="small cmd-warn">' + text + "</p>"; };
+    var pill = function (on, yes, no) { return '<span class="cmd-pill' + (on ? " on" : "") + '">' + (on ? yes : no) + "</span>"; };
+    if (!st.owner) h += '<p class="small cmd-warn">' + T("还没填主人的 QQ 号：在「私人 Bot」里填，指令才认得你。") + "</p>";
+    else h += '<p class="small cmd-owner">' + T("只认你的主号 {qq}。", { qq: '<span class="mono">' + esc(st.owner) + "</span>" }) + "</p>";
+
+    // 1. 私聊里
+    h += cmdCard(T("私聊里"), T("你发给小号的私聊。"),
+      cmdRows([["/open-agent", T("打开助手：之后让她画图、改图、找文件，她会交给助手")],
+               ["/close-agent", T("关掉助手：她不再交活，正在做的那件后面的操作会被拦下")]]) +
+      '<p class="small cmd-note">' + T("也认中文：/打开助手 /关闭助手。和「私聊工具」里的「助手」开关是同一个，两边同步。") +
+      (hp.busy ? " " + T("助手正在做：{task}", { task: esc(hp.task) }) : "") + "</p>",
+      pill(tl.fullAccess, T("助手开着"), T("助手关着")));
+
+    // 2. 群里管她
+    h += cmdCard(T("群里管她"), T("在勾选的群里发，只认你。"),
+      cmdRows([["/close", T("这个群先不说话（消息照样存）")], ["/open", T("让她回来，也取消安静")],
+               ["/silence", T("安静 10 分钟；/silence 30 就是 30 分钟")],
+               ["/fully close", T("完全关闭：群消息也不读不存，跟没勾一样")], ["/fully open", T("完全打开：又读又回")]]) +
+      '<p class="small cmd-note">' + T("也认中文：/关闭 /打开 /安静 /完全关闭 /完全打开。") + "</p>",
+      sw("qqt-groupCommands", g.commands, T("能用")));
+
+    // 3. 画图
+    var where = [];
+    if (d.enabled) where.push(T("私聊（只有你）"));
+    if (d.groupEnabled) where.push(T("勾选的群（你和授权的人）"));
+    var drawBody = (where.length ? '<p class="small">' + T("现在能用的地方：{list}", { list: where.join("、") }) + "</p>" :
+      off(T("私聊工具、群聊工具里的「画图」都还关着，下面的指令暂时不管用。")));
+    drawBody += cmdRows((d.all || []).map(function (c) {
+      return ["/" + c + ' <span class="cmd-arg">' + T("描述") + "</span>", esc(names[c] || ""), sw("qqd-" + c, (d.commands || []).indexOf(c) >= 0, "")];
+    }));
+    drawBody += '<p class="small cmd-note">' + T("全是文生图，例如：/krea2-aurora 傍晚阳台上吃冰淇淋的女孩。只用指令后面这句话，不看聊天；想结合聊天、或者图生图，在私聊里直接跟她说（要开着助手）。") + "</p>";
+    var mpSel = '<span class="input-wrap" data-sketch data-sketch-tone="soft" style="width:110px"><select class="input" id="qq-draw-mp">' + [1, 2, 4].map(function (n) {
+      return '<option value="' + n + '"' + (n === d.mp ? " selected" : "") + ">" + n + " MP</option>";
+    }).join("") + "</select></span>";
+    var dailyIn = '<span class="input-wrap" data-sketch data-sketch-tone="soft" style="width:90px"><input class="input" type="number" id="qq-draw-daily" min="0" max="100" value="' + esc(d.daily) + '"></span>';
+    drawBody += '<div class="cmd-set"><div><label class="small">' + T("出图尺寸") + "</label>" + mpSel + "</div>" +
+      '<div><label class="small">' + T("每人每天最多（你不限）") + '</label><div class="avatar-row">' + dailyIn + '<span class="small">' + T("张") + "</span></div></div>" +
+      '<button class="btn primary" data-sketch data-act="qq-draw-save">' + ico("check") + T("保存") + "</button></div>";
+    var stLine = d.running ? T("正在画：/{cmd}，已经 {s} 秒", { cmd: esc(d.running.cmd), s: d.running.seconds }) :
+      d.lastDone ? T("上一张：{x}", { x: esc(d.lastDone) }) : T("还没画过");
+    drawBody += '<p class="small cmd-note">' + stLine + "</p>";
+    if (d.lastError) drawBody += off(esc(d.lastError));
+    drawBody += '<details class="stk-box cmd-more"><summary>' + T("出图程序和规矩") + "</summary>" +
+      '<p class="small">' + T("一次只画一张：正在画（或你在电脑上用 ComfyUI 出图）时，新的画图指令一律不接，会回一句「正在画别的」，不排队。只发最终成图的原图，底图留在电脑上。按 QQ 号算次数，第二天重新算，没画成的不算。") + "</p>" +
+      (d.skillsDir ? '<p class="small">' + T("出图 Skill：") + '<span class="mono">' + esc(d.skillsDir) + "</span></p>" :
+        off(T("没找到你的出图 Skill（要有 krea-turbe 的出图脚本）。"))) +
+      (d.python ? "" : off(T("没找到 Python：出图脚本要用电脑上装的 Python 运行。"))) +
+      '<div class="avatar-row qq-nc-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-draw-skills">' + ico("folder") + T("换文件夹") + "</button>" +
+      (d.customSkillsDir ? '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-draw-skills-reset">' + ico("undo") + T("用默认位置") + "</button>" : "") + "</div>" +
+      '<p class="small">' + T("默认用你用户文件夹里 .claude 下的 skills。电脑上要开着 ComfyUI。") + "</p></details>";
+    h += cmdCard(T("画图指令"), T("指令后面写想画什么。"), drawBody, "");
+    return h;
+  }
+  // 每个群授权谁能画图（只在那个群里有效）
+  function drawUsersLoad() {
+    var box = document.getElementById("qq-draw-users");
+    if (!box) return;
+    Promise.all([LIVE ? A.get("/api/qq/groups") : Promise.resolve(M.qqGroups), qqLoad()]).then(function (r) {
+      var rows = r[0].groups.filter(function (g) { return g.on; }), users = ((r[1] || {}).draw || {}).users || {};
+      if (!rows.length) { box.innerHTML = '<p class="small">' + T("还没有勾选的群：先在「群聊 Bot」里勾上群。") + "</p>"; return; }
+      box.innerHTML = '<p class="small">' + T("你自己在所有勾选的群里都能用。这里填的人只能在对应的那个群里用，私聊她画不了。多个 QQ 号用逗号或空格隔开。") + "</p>" +
+        rows.map(function (g) {
+          var id = esc(g.id);
+          return '<div class="grp on"><div class="grp-head"><b>' + esc(g.name) + '</b> <span class="small mono">' + id + "</span></div>" +
+            '<div class="avatar-row qq-nc-row"><span class="input-wrap" data-sketch data-sketch-tone="soft" style="flex:1"><input class="input" id="qq-du-' + id + '" value="' + esc((users[g.id] || []).join(", ")) +
+            '" placeholder="' + esc(T("QQ 号，比如 12345678, 23456789")) + '"></span>' +
+            '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-draw-users" data-id="' + id + '">' + ico("check") + T("保存") + "</button></div></div>";
+        }).join("");
+      Sketch.init(box);
+    }, function (e) { box.innerHTML = '<p class="small">' + esc(e.message || e) + "</p>"; });
+  }
+  function folderRow(kind, dir) {
+    return '<div class="avatar-row qq-nc-row" style="margin-top:8px">' + (dir ? '<span class="small mono">' + esc(dir) + "</span>" : "") +
+      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-folder" data-id="' + kind + '">' + ico("folder") + (dir ? T("换文件夹") : T("选择文件夹")) + "</button>" +
+      (dir ? '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-folder-clear" data-id="' + kind + '">' + ico("close") + T("清掉") + "</button>" : "") + "</div>";
+  }
+  // 表情包清单：缩略图 + 名字 + 分类（可以自己改），「让她看图整理」
+  var stickerTimer = null, stickersOpen = false;   // 表情包一多就很长：默认收起，点开再看（展开状态在刷新时保留）
+  function stickersLoad() {
+    var box = document.getElementById("qq-stickers");
+    if (!box) return;
+    (LIVE ? A.get("/api/qq/stickers") : Promise.resolve(M.qqStickers)).then(function (d) { stickersShow(d); }, function () {});
+  }
+  function stickersShow(d) {
+    var box = document.getElementById("qq-stickers");
+    if (!box || !d) return;
+    var pr = d.progress || {}, todo = d.entries.filter(function (e) { return !e.category; }).length, h = "";
+    if (!d.entries.length) { box.innerHTML = ""; return; }
+    h += '<div class="avatar-row qq-nc-row" style="margin:10px 0 6px"><span class="small">' +
+      T("{n} 张，{m} 张还没整理", { n: d.entries.length, m: todo }) + (d.inFolder > d.max ? T("（文件夹里有 {k} 张，只认前 {max} 张）", { k: d.inFolder, max: d.max }) : "") + "</span>" +
+      (pr.running ? '<span class="small">' + T("正在看图整理 {done}/{total}…", { done: pr.done || 0, total: pr.total || 0 }) + "</span>" :
+        todo ? '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-stk-organize">' + ico("spark") + T("让她看图整理") + "</button>" : "") + "</div>";
+    if (pr.error) h += '<p class="small" style="color:var(--warm)">' + esc(pr.error) + "</p>";
+    if (d.categories && d.categories.length) h += '<p class="small">' + T("分类：{list}", { list: esc(d.categories.join("、")) }) + "</p>";
+    h += '<details class="stk-box"' + (stickersOpen ? " open" : "") + '><summary>' + T("展开看看每一张（{n} 张，可以改名字和分类）", { n: d.entries.length }) + "</summary>";
+    h += '<div class="stk-grid">' + d.entries.map(function (e) {
+      return '<div class="stk"><img data-stk="' + esc(e.file) + '" alt=""><input class="input stk-in" data-file="' + esc(e.file) + '" data-k="name" value="' + esc(e.name) + '" placeholder="' + esc(T("名字")) + '">' +
+        '<input class="input stk-in" data-file="' + esc(e.file) + '" data-k="category" value="' + esc(e.category) + '" placeholder="' + esc(T("分类")) + '"></div>';
+    }).join("") + "</div></details>";
+    box.innerHTML = h;
+    var det = box.querySelector(".stk-box");
+    if (det) det.addEventListener("toggle", function () { stickersOpen = det.open; });
+    Sketch.init(box);
+    if (LIVE) Array.prototype.forEach.call(box.querySelectorAll("img[data-stk]"), function (im) {
+      A.blob("/api/qq/stickers/img/" + encodeURIComponent(im.getAttribute("data-stk"))).then(function (b) { im.src = URL.createObjectURL(b); }, function () {});
+    });
+    clearTimeout(stickerTimer);
+    if (pr.running) stickerTimer = setTimeout(stickersLoad, 2000);
+  }
+  function stickerEdit(input) {
+    var row = input.closest(".stk"), ins = row.querySelectorAll(".stk-in");
+    if (!LIVE) { toast(T("已保存")); return; }
+    A.post("/api/qq/stickers/edit", { file: input.getAttribute("data-file"), name: ins[0].value.trim(), category: ins[1].value.trim() })
+      .then(function () { toast(T("已保存")); }, fail);
+  }
+  function napcatField(st, on) {
+    var nc = st.napcat || {}, btn = function (act, icon, label, primary) {
+      return '<button class="btn ' + (primary ? "primary" : "quiet") + '" data-sketch' + (primary ? "" : ' data-sketch-tone="soft"') + ' data-act="' + act + '">' + ico(icon) + label + "</button>";
+    };
+    if (!nc.dir) {
+      return phoneField("NapCat", '<div class="avatar-row">' + btn("qq-nc-pick", "folder", T("选择 NapCat 文件夹"), true) + "</div>",
+        T("选了以后由本程序在后台启动和关闭 NapCat：不弹命令行，关掉本程序时它也跟着关，配置也自动填好。不选的话，就自己开 NapCat，按下面的步骤手动设置。"));
+    }
+    var running = ["starting", "scan", "scanned", "online"].indexOf(nc.phase) >= 0, h = '<div><p class="small mono">' + esc(nc.dir) + "</p>";
+    if (!nc.found) h += '<p class="small" style="color:var(--warm)">' + T("这个文件夹里找不到 NapCat 了（被移走或删掉了？），请重新选。") + "</p>";
+    if (nc.qr && on) h += '<div class="qq-qr"><img data-qr alt="' + esc(T("登录二维码")) + '"></div>';
+    h += '<div class="avatar-row qq-nc-row">' +
+      (!on ? "" : running ? btn("qq-nc-stop", "pause", T("停止")) + btn("qq-nc-restart", "undo", T("重启")) : nc.phase === "external" ? "" : btn("qq-nc-start", "play", T("启动"), true)) +
+      (nc.webui ? '<a class="btn quiet" data-sketch data-sketch-tone="soft" href="#qq-napcat">' + ico("window") + T("NapCat 管理页") + "</a>" : "") +
+      btn("qq-nc-pick", "folder", T("换文件夹")) + btn("qq-nc-clear", "close", T("不再由本程序管")) + "</div>";
+    if (nc.napcatError) h += '<p class="small" style="color:var(--warm)">' + esc(nc.napcatError) + "</p>";
+    if (nc.phase === "exited" && nc.logTail && nc.logTail.length) {
+      h += '<p class="small">' + T("NapCat 最后说的话（退出码 {code}）：", { code: esc(nc.exitCode) }) + '</p><pre class="qq-log">' + esc(nc.logTail.join("\n")) + "</pre>";
+    }
+    return phoneField("NapCat", h + "</div>", on ? T("打开 QQ 私人 Bot 时自动启动 NapCat，关掉时一起关。登录过一次以后，下次一般不用再扫码。") :
+      T("打开 QQ 私人 Bot 后会自动启动 NapCat。"));
+  }
+  function loadQr(box) {
+    var im = box.querySelector("img[data-qr]");
+    if (!im || !LIVE) return;
+    A.blob("/api/qq/napcat/qr.png?_=" + Date.now()).then(function (b) { im.src = URL.createObjectURL(b); }, function () {});
+  }
+  var qqTimer = null;
+  function qqShow(st) {
+    var box = document.getElementById("qq-box");
+    if (!box) return;
+    qqShow.last = st;
+    // 定时刷新时，状态没变就不重画（以前每 3 秒整块重画一次，页面会闪、滚动位置会跳）；
+    // 「上次收到消息是几秒前」每次都变，不算
+    var view = box.getAttribute("data-view") || "conn";
+    var key = view + JSON.stringify(st, function (k, v) { return k === "lastEventAgo" ? undefined : v; });
+    if (box.getAttribute("data-key") !== key) {
+      var sc = document.scrollingElement || document.documentElement, y = sc.scrollTop, y2 = app.scrollTop;
+      box.innerHTML = view === "private" ? qqPrivateBox(st) : view === "group" ? qqGroupBox(st) : view === "tools-private" ? qqToolsPrivateBox(st) :
+        view === "tools-group" ? qqToolsGroupBox(st) : view === "commands" ? qqCommandsBox(st) : qqConnBox(st);
+      box.setAttribute("data-key", key);
+      Sketch.init(box);
+      loadQr(box);
+      stickersLoad();
+      sc.scrollTop = y; app.scrollTop = y2;   // 重画后留在原来的位置
+    }
+    clearTimeout(qqTimer);
+    var waiting = st.napcat && ["starting", "scan", "scanned"].indexOf(st.napcat.phase) >= 0;
+    var drawing = (view === "commands" && st.draw && st.draw.running) || (st.tools && st.tools.helper && st.tools.helper.busy);
+    if (st.enabled) qqTimer = setTimeout(qqRefresh, waiting || drawing ? 3000 : 15000);   // 等扫码、正在画图时 3 秒看一次，平时 15 秒
+  }
+  function qqRefresh() {
+    if (!document.getElementById("qq-box")) return;
+    if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#qq-box")) {   // 正在填就先不刷新
+      clearTimeout(qqTimer); qqTimer = setTimeout(qqRefresh, 5000); return;
+    }
+    A.get("/api/qq").then(qqShow, function () {});
+  }
+  function qqAct(act, b) {
+    if (!LIVE) { toast(T("（预览演示）这里会保存设置、生成访问密码或测试连接")); return; }
+    if (act === "qq-toggle") {
+      var on = !!(qqShow.last && qqShow.last.enabled);
+      b.disabled = true;
+      A.post("/api/qq/enable", { enabled: !on }).then(qqShow, function (e) { b.disabled = false; fail(e); });
+    }
+    if (act === "qq-save") {
+      var body = {}, el = function (id) { return document.getElementById(id); };
+      if (el("qq-owner")) body.owner = el("qq-owner").value.trim();
+      if (el("qq-api")) body.apiUrl = el("qq-api").value.trim();
+      if (el("qq-brain")) body.brain = el("qq-brain").value;
+      if (el("qq-limit")) { var limit = parseInt(el("qq-limit").value, 10); body.dailyLimit = isNaN(limit) ? 0 : limit; }
+      [["qq-morning-at", "morningAt"], ["qq-evening-at", "eveningAt"], ["qq-quiet-from", "quietFrom"], ["qq-quiet-to", "quietTo"]].forEach(function (x) {
+        if (el(x[0])) body[x[1]] = el(x[0]).value;
+      });
+      [["qq-idle-hours", "idleHours"], ["qq-pro-max", "proactiveMax"]].forEach(function (x) {
+        if (el(x[0])) { var n = parseInt(el(x[0]).value, 10); body[x[1]] = isNaN(n) ? 0 : n; }
+      });
+      A.post("/api/qq", body).then(function (st) { qqShow(st); toast(T("已保存")); }, fail);
+    }
+    if (act === "qq-folder" || act === "qq-folder-clear") {
+      b.disabled = true;
+      A.post("/api/qq/folder/" + b.getAttribute("data-id"), act === "qq-folder-clear" ? { clear: true } : {}).then(function (r) {
+        b.disabled = false;
+        if (!r.cancelled) qqShow(r);
+      }, function (e) { b.disabled = false; fail(e); });
+    }
+    if (/^qq-(group-save|grp-)/.test(act)) groupAct(act, b);
+    if (act === "qq-draw-save") {
+      var dn = parseInt(document.getElementById("qq-draw-daily").value, 10);
+      A.post("/api/qq", { drawMp: parseInt(document.getElementById("qq-draw-mp").value, 10), drawDaily: isNaN(dn) ? 0 : dn })
+        .then(function (st) { qqShow(st); toast(T("已保存")); }, fail);
+    }
+    if (act === "qq-draw-skills" || act === "qq-draw-skills-reset") {
+      b.disabled = true;
+      A.post("/api/qq/draw/skills", act === "qq-draw-skills-reset" ? { reset: true } : {}).then(function (r) {
+        b.disabled = false;
+        if (!r.cancelled) qqShow(r);
+      }, function (e) { b.disabled = false; fail(e); });
+    }
+    if (act === "qq-draw-users") {
+      var gidU = b.getAttribute("data-id");
+      A.post("/api/qq/draw/users", { gid: gidU, users: document.getElementById("qq-du-" + gidU).value }).then(function (st) {
+        qqShow(st); drawUsersLoad(); toast(T("已保存"));
+      }, fail);
+    }
+    if (act === "qq-todo-del") {
+      A.post("/api/qq/todos/delete", { id: b.getAttribute("data-id") }).then(qqShow, fail);
+    }
+    if (act === "qq-stk-organize") {
+      b.disabled = true;
+      A.post("/api/qq/stickers/organize").then(stickersShow, function (e) { b.disabled = false; fail(e); });
+    }
+    if (act === "qq-token-copy" || act === "qq-token-new") {
+      var go2 = act === "qq-token-new" && qqShow.last && qqShow.last.hasToken ?
+        ask(T("换一个新的访问密码？"), "<p>" + T("换了以后，NapCat 那边两个地方都要改成新的，否则连不上。") + "</p>") : Promise.resolve(true);
+      go2.then(function (ok) {
+        if (!ok) return;
+        A.post("/api/qq/token", { "new": act === "qq-token-new" }).then(function (r) {
+          copyText(r.token).then(function () { toast(T("访问密码已复制，去 NapCat 里粘贴")); }, function () {
+            choose(T("访问密码"), '<p class="mono">' + esc(r.token) + "</p><p>" + T("复制失败，请照着输入。") + "</p>",
+              [{ key: "ok", label: T("好"), primary: true }]);
+          });
+          qqRefresh();
+        }, fail);
+      });
+    }
+    if (act === "qq-nc-pick" || act === "qq-nc-clear") {
+      var go3 = act === "qq-nc-clear" ? ask(T("不再由本程序管 NapCat？"), "<p>" + T("会先关掉在后台运行的 NapCat。以后要自己开 NapCat，按设置页的步骤手动设置。") + "</p>") : Promise.resolve(true);
+      go3.then(function (ok) {
+        if (!ok) return;
+        b.disabled = true;
+        A.post("/api/qq/napcat/pick", act === "qq-nc-clear" ? { clear: true } : {}).then(function (r) {
+          b.disabled = false;
+          if (r.cancelled) return;
+          qqShow(r);
+          if (act === "qq-nc-pick" && r.enabled) A.post("/api/qq/napcat/restart").then(qqShow, fail);
+        }, function (e) { b.disabled = false; fail(e); });
+      });
+    }
+    if (act === "qq-nc-start" || act === "qq-nc-stop" || act === "qq-nc-restart" || act === "qq-nc-webui") {
+      b.disabled = true;
+      A.post("/api/qq/napcat/" + act.slice(6)).then(function (r) { b.disabled = false; qqShow(r); }, function (e) { b.disabled = false; fail(e); qqRefresh(); });
+    }
+    if (act === "qq-test") {
+      b.disabled = true; toast(T("正在测试……"));
+      A.post("/api/qq/test").then(function (r) {
+        b.disabled = false; toast(T("连上了：小号是 {name}（{id}），已经给主人发了一句", { name: r.nickname || "?", id: r.user_id || "?" })); qqRefresh();
+      }, function (e) { b.disabled = false; fail(e); });
     }
   }
 
@@ -1001,6 +1654,7 @@
       if (!answer && body.querySelector(".waiting")) body.innerHTML = '<span class="small">' + T("（没有收到回复）") + "</span>";
       var secs = Math.round((Date.now() - started) / 1000);
       if (answer && secs >= 5) body.insertAdjacentHTML("afterend", '<div class="small took">' + T("用时 {n} 秒", { n: secs }) + "</div>");
+      chatPoll(0);   // 聊天期间 QQ 上可能也来了消息：马上看一眼
     });
   }
 
@@ -1166,6 +1820,13 @@
       if (!LIVE) { STATUS.collecting = !on; renderNav((location.hash || "#today").slice(1)); toast(on ? T("已暂停记录") : T("继续记录")); return; }
       A.post("/api/settings", { collect_enabled: !on }).then(function () { toast(on ? T("已暂停记录") : T("继续记录")); go(); }, fail);
     }
+    if (act === "models-refresh") {
+      if (!LIVE) { toast(T("预览模式不会真的去拿模型列表")); return; }
+      b.disabled = true; toast(T("正在获取模型列表……"));
+      A.post("/api/brains/" + id + "/models").then(function (r) {
+        toast(T("拿到 {n} 个模型", { n: r.models.length })); go();
+      }, function (e) { b.disabled = false; fail(e); });
+    }
     if (act === "use-chat" || act === "use-org") {
       var body = act === "use-chat" ? { chat_brain: id } : { organize_brain: id };
       if (!LIVE) { if (act === "use-chat") STATUS.chatBrain = id; else STATUS.organizeBrain = id; go(); return; }
@@ -1175,6 +1836,9 @@
     if (act === "update-check") checkUpdate(b);
     if (act === "ext-install") installExt(b);
     if (act && act.indexOf("phone-") === 0) phoneAct(act, b);
+    if (act && act.indexOf("qq-") === 0) qqAct(act, b);
+    if (act === "nav-qq") { navQQOpen = !navQQOpen; renderNav(shownPage); }
+    if (act === "nav-qqtools") { navToolsOpen = !navToolsOpen; renderNav(shownPage); }
     if (act === "filter") {
       if (b.getAttribute("data-group") === "cat") memState.cat = id || ""; else logState.act = id || "";
       go();
@@ -1240,9 +1904,32 @@
       e.target.value = "";
     }
     if (e.target.id === "hist") { memState.hist = e.target.checked; go(); }
-    if (e.target.id === "agy-model") {
-      if (!LIVE) { toast(T("已切换模型档位")); return; }
-      A.post("/api/settings", { antigravity_model: e.target.value }).then(function () { toast(T("已切换模型档位")); }, fail);
+    if (e.target.id && e.target.id.indexOf("qqt-") === 0) {   // QQ 私人 Bot 的回复方式和小工具：立刻生效
+      var ch = {};
+      ch[e.target.id.slice(4)] = e.target.checked;
+      if (!LIVE) { toast(T("已保存")); return; }
+      A.post("/api/qq", ch).then(function (st) { qqShow(st); toast(T("已保存")); }, fail);
+    }
+    if (e.target.id === "qq-helper-model") {   // 助手用的模型
+      if (!LIVE) { toast(T("已保存")); return; }
+      A.post("/api/qq", { helperModel: e.target.value }).then(function (st) { qqShow(st); toast(T("已保存")); }, fail);
+    }
+    if (e.target.id && e.target.id.indexOf("qqd-") === 0) {   // 画图指令各自的开关
+      var cmds = Array.prototype.filter.call(document.querySelectorAll('input[id^="qqd-"]'), function (x) { return x.checked; })
+        .map(function (x) { return x.id.slice(4); });
+      if (!LIVE) { toast(T("已保存")); return; }
+      A.post("/api/qq", { drawCommands: cmds }).then(function (st) { qqShow(st); toast(T("已保存")); }, fail);
+    }
+    if (e.target.classList && e.target.classList.contains("stk-in")) stickerEdit(e.target);
+    if (e.target.classList && e.target.classList.contains("grp-on")) {   // 勾选 / 取消一个群
+      if (!LIVE) { toast(T("已保存")); return; }
+      A.post("/api/qq/groups/toggle", { id: e.target.getAttribute("data-id"), on: e.target.checked }).then(groupsShow, fail);
+    }
+    if (e.target.classList && e.target.classList.contains("model-select")) {
+      if (!LIVE) { toast(T("已切换模型")); return; }
+      var change = {};
+      change[e.target.getAttribute("data-id") === "deepseek" ? "deepseek_model" : "antigravity_model"] = e.target.value;
+      A.post("/api/settings", change).then(function () { toast(T("已切换模型")); go(); }, fail);
     }
   });
   document.addEventListener("change", updateDirty);

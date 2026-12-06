@@ -32,13 +32,13 @@ import threading
 import re
 import time
 from datetime import date, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
 import httpx
 
-from awy import clock, paths, vault
+from awy import clock, deepseek_api, paths, vault
 from awy.i18n import t
 from awy.config import Settings
 from awy.ops import READ_TOOL_SCHEMAS, ReadOps, call_read_tool
@@ -100,8 +100,11 @@ def tool_urls(tool_call: dict) -> list[str]:
     return _URL_RE.findall(json.dumps(tool_call, ensure_ascii=False))
 
 
-def permission_for(tool_call: dict) -> tuple[bool, str]:
-    """决定放不放行一次工具调用，返回 (是否放行, 原因)。"""
+def permission_for(tool_call: dict, full: bool = False) -> tuple[bool, str]:
+    """决定放不放行一次工具调用，返回 (是否放行, 原因)。
+    full：干活的助手（worker.py，决定 0020），主人打开了「助手」开关时什么都放行。"""
+    if full:
+        return True, "full"
     if AcpBrain._is_memory_tool(tool_call):
         return True, "memory"
     kind = str(tool_call.get("kind") or "other")
@@ -128,6 +131,36 @@ def web_label(update: dict) -> str | None:
         return t("打开网页：{host}", host=host or str(update.get("title") or "")[:40])
     return None
 CONTEXT_REFRESH_SECONDS = 30 * 60   # 同一个会话聊得久了（「今天」的内容变了），隔 30 分钟再附一次最新记忆
+ACP_SESSION_MAX_TURNS = 30          # 一个 Antigravity 会话最多聊几轮就换新的（新会话会带上记忆和最近的对话）
+RECENT_DIALOG_MESSAGES = 12         # 换新会话时带上最近多少条对话
+
+
+def history_window(history: list[dict], n: int, anchor: str) -> tuple[list[dict], str]:
+    """分块窗口（为了提示词缓存，2026-12-06 大检查时改的）：起点固定在 anchor 那条，后面的一直接着带上；
+    长到 n + n/2 条才把起点一次挪到「最近 n 条」。滑动窗口每轮都掉最前面两条，前缀一变，后面的历史一个字都命中不了缓存；
+    分块以后，大多数轮次前面一整段和上一轮一模一样。history 要多读一些（n + n/2 条）。返回 (窗口, 新的 anchor)。"""
+    step = max(2, n // 2)
+    win = [h for h in history if h.get("ts", "") >= anchor] if anchor else []
+    cut = bool(anchor) and bool(history) and anchor < history[0].get("ts", "") and len(history) >= n + step
+    if not win or len(win) >= n + step or cut:
+        win = history[-n:]
+    return win, (win[0].get("ts", "") if win else "")
+
+
+def history_limit(turns: int) -> int:
+    """分块窗口要读多少条历史：n + n/2。"""
+    n = 2 * turns
+    return n + max(2, n // 2)
+
+
+def recent_dialog(history: list[dict]) -> str:
+    """换新会话时附上最近几条对话，接得上刚才的话题（每条最多 300 字）。"""
+    rows = []
+    for h in history[-RECENT_DIALOG_MESSAGES:]:
+        who = "用户" if h.get("role") == "me" else "你"
+        text = " ".join(_with_image_note(h).split())
+        rows.append(f"{who}：{text[:300]}")
+    return ("\n\n## 最近的对话（接着聊，不用复述）\n" + "\n".join(rows)) if rows else ""
 
 
 def memory_block(ops: ReadOps) -> str:
@@ -135,11 +168,12 @@ def memory_block(ops: ReadOps) -> str:
     return "## 关于用户的记忆（程序已经读好，直接用，不用再调用 get_user_context）\n" + ops.get_user_context()
 
 
-def deepseek_system_prompt(ops: ReadOps) -> str:
-    """DeepSeek 聊天的系统提示。从前往后越来越常变：陪伴说明 → 记忆（稳定区 → 近期 → 今天）→ 现在时间。
-    「现在时间」精确到分钟、每分钟都变，必须放最后：放在前面的话，后面的记忆一个字都命中不了提示词缓存。"""
-    return (COMPANION_GUIDE + "\n\n" + memory_block(ops) +
-            "\n现在时间：" + clock.now().strftime("%Y-%m-%d %H:%M") + "\n")
+def deepseek_system_prompt(ops: ReadOps, extra: str = "") -> str:
+    """DeepSeek 聊天的系统提示：陪伴说明 → 记忆（稳定区 → 近期 → 今天），越往后越常变。
+    「现在时间」每分钟都变，不放这里，放在最后一条用户消息开头（DeepSeekBrain.reply）：
+    放在系统提示里的话，后面的聊天历史一个字都命中不了提示词缓存。"""
+    # extra：QQ 上的回复方式（qqtools.guide），只有开关或表情包分类变了才变，放在记忆前面
+    return COMPANION_GUIDE + ("\n" + extra + "\n" if extra else "") + "\n" + memory_block(ops) + "\n"
 
 
 def tool_label(name: str) -> str:
@@ -158,8 +192,10 @@ def _chat_file(day: date) -> Path:
 
 
 def append_history(role: str, text: str, brain: str, tools: list[str] | None = None,
-                   images: list[str] | None = None) -> None:
+                   images: list[str] | None = None, via: str = "") -> None:
     rec = {"ts": clock.now_iso(), "role": role, "text": text, "brain": brain}
+    if via:
+        rec["via"] = via   # 从哪里聊的：qq；在程序里聊的不写
     if tools:
         rec["tools"] = tools
     if images:
@@ -169,6 +205,7 @@ def append_history(role: str, text: str, brain: str, tools: list[str] | None = N
 
 
 CHAT_ROLES = ("me", "ai")
+CHAT_VIA = ("qq",)   # 聊天记录里可能出现的「从哪里聊的」（没有这个字段 = 在程序的「陪我聊聊」里）
 
 
 def parse_record(line: str) -> dict | None:
@@ -191,6 +228,8 @@ def parse_record(line: str) -> dict | None:
         return None
     if not isinstance(rec.get("brain", ""), str):
         return None
+    if "via" in rec and rec["via"] not in CHAT_VIA:
+        del rec["via"]   # 不认识的来源当成在程序里聊的
     if "images" in rec:   # 图片引用不对的只去掉图片，话还留着
         imgs = rec["images"]
         good = [x for x in imgs if isinstance(x, str) and IMAGE_REF.fullmatch(x)] if isinstance(imgs, list) else []
@@ -483,26 +522,112 @@ def _install_info(brain_id: str) -> dict:
     return {"cmd": INSTALLERS[brain_id]["cmd"], **_installer_texts(brain_id)}
 
 
-# agy 自己报告的可选模型（建会话时记下来）；还没连过时先用这份（2026-11-20 实测 agy 1.5.13 的列表）
-DEFAULT_AGY_MODELS = [
-    {"modelId": "gemini-3.8-flash-low", "name": "Gemini 3.8 Flash (Low)"},
-    {"modelId": "gemini-3.8-flash-medium", "name": "Gemini 3.8 Flash (Medium)"},
-    {"modelId": "gemini-3.8-flash-high", "name": "Gemini 3.8 Flash (High)"},
-    {"modelId": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6 (Thinking)"},
-    {"modelId": "claude-opus-4-6-thinking", "name": "Claude Opus 4.6 (Thinking)"},
-    {"modelId": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)"},
-]
+AGY_CLI_DIR = Path.home() / ".gemini" / "antigravity-cli"   # agy 把每次会话存在这里（conversations/<id>.db 等）
+AGY_KEEP_DAYS = 30
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _workdir_marks(workdir: Path, exact: bool = False) -> set[bytes]:
+    """会话文件里怎么认出「这是本程序建的」：写着本程序的工作目录。
+    exact：只认这一个工作目录（助手用，免得把私聊的会话也认进来）；否则 AlwaysWithYou/agents/antigravity* 都算。"""
+    paths_ = [str(workdir), workdir.as_posix()]
+    if not exact:
+        paths_ += ["AlwaysWithYou/agents/antigravity", str(PureWindowsPath("AlwaysWithYou/agents/antigravity"))]
+    marks: set[bytes] = set()
+    for p in paths_:
+        marks.update({p.encode("utf-8"), p.encode("utf-16-le")})
+    return marks
+
+
+def _remove_agy_session(root: Path, sid: str) -> None:
+    """一个会话三样：conversations/<id>.db（连同 SQLite 的 -wal / -shm / -journal 小文件）、brain/<id>/、annotations/<id>.pbtxt。"""
+    (root / "conversations" / f"{sid}.db").unlink()
+    for extra in ("-wal", "-shm", "-journal"):   # 以前只删 .db，会剩下这几个（2026-12-06 实测发现）
+        side_file = root / "conversations" / f"{sid}.db{extra}"
+        if side_file.is_file():
+            side_file.unlink()
+    side = root / "brain" / sid
+    if side.is_dir() and side.parent == root / "brain":
+        shutil.rmtree(side, ignore_errors=True)
+    ann = root / "annotations" / f"{sid}.pbtxt"
+    if ann.is_file():
+        ann.unlink()
+
+
+def delete_agy_session(sid: str, workdir: Path, root: Path | None = None) -> bool:
+    """删掉指定的一个会话（助手的会话满了换新的时候，见 worker.py）。只删文件里写着 workdir 的，别的一概不碰。"""
+    root = root or AGY_CLI_DIR
+    f = root / "conversations" / f"{sid}.db"
+    if not _UUID_RE.fullmatch(sid) or not f.is_file():
+        return False
+    try:
+        data = f.read_bytes()
+        if not any(m in data for m in _workdir_marks(workdir, exact=True)):
+            log.warning("agy 会话 %s 里没有助手的工作目录，不删", sid)
+            return False
+        _remove_agy_session(root, sid)
+        return True
+    except OSError as e:
+        log.warning("agy 会话 %s 没删掉：%s", sid, e)
+        return False
+
+
+def cleanup_agy_sessions(workdir: Path, keep_days: int = AGY_KEEP_DAYS, root: Path | None = None,
+                         dry_run: bool = False, exact: bool = False) -> list[str]:
+    """删掉本程序建的、keep_days 天没动过的 agy 旧会话（本程序不会再打开它们，聊天记录自己另存了一份）。
+    只认文件里写着本程序工作目录的会话：用户自己用 agy / Antigravity 的会话一个都不碰。
+    每个会话三样：conversations/<id>.db、brain/<id>/、annotations/<id>.pbtxt。返回删掉（dry_run 时是会删）的 id。"""
+    root = root or AGY_CLI_DIR
+    conv = root / "conversations"
+    if not conv.is_dir():
+        return []
+    marks = _workdir_marks(workdir, exact)
+    cutoff = time.time() - keep_days * 86400
+    removed: list[str] = []
+    for f in conv.glob("*.db"):
+        if not _UUID_RE.fullmatch(f.stem):
+            continue
+        try:
+            st = f.stat()
+            if st.st_mtime > cutoff or st.st_size > 500_000_000:
+                continue
+            data = f.read_bytes()
+        except OSError:
+            continue
+        if not any(m in data for m in marks):
+            continue
+        removed.append(f.stem)
+        if dry_run:
+            continue
+        try:
+            _remove_agy_session(root, f.stem)
+        except OSError as e:
+            log.warning("agy 旧会话 %s 没删掉：%s", f.stem, e)
+            removed.pop()
+    if removed and not dry_run:
+        log.info("清理了 %d 个本程序的 agy 旧会话（%d 天前的）", len(removed), keep_days)
+    return removed
 
 
 def agy_models() -> list[dict]:
+    """agy 自己报告的可选模型（每次新建会话时记下来，见 AcpBrain._ensure_session）。还没连过 agy 时返回 []，
+    界面上点「刷新模型列表」会启动一次 agy 拿到最新列表。以前这里写死过一份列表，官方换模型后就过时了（2026-12）。"""
     f = paths.agent_workdir("antigravity") / "models.json"
     try:
         models = json.loads(f.read_text(encoding="utf-8"))
-        if isinstance(models, list) and all("modelId" in m for m in models):
+        if isinstance(models, list) and all(isinstance(m, dict) and "modelId" in m for m in models):
             return models
     except (OSError, ValueError):
         pass
-    return DEFAULT_AGY_MODELS
+    return []
+
+
+def agy_model_state(model: str) -> str:
+    """选的 Antigravity 模型怎么样：ok / missing（官方已经下架或改名）/ unknown（还没拿过列表）。"""
+    models = agy_models()
+    if not models:
+        return "unknown"
+    return "ok" if any(m["modelId"] == model for m in models) else "missing"
 
 
 def detect_brains(settings: Settings) -> list[dict]:
@@ -512,13 +637,17 @@ def detect_brains(settings: Settings) -> list[dict]:
     return [
         {"id": "deepseek", "name": "DeepSeek API", "logo": "D", "kind": t("按用量付费"),
          "state": "ok" if has_key else "warn", "stateText": t("已填写 Key") if has_key else t("还没填 Key（在「设置」里填）"),
-         "desc": t("最快、最便宜。分享给别人时，对方也最容易用上。"), "canChat": has_key, "canOrganize": has_key},
+         "desc": t("最快、最便宜。分享给别人时，对方也最容易用上。"), "canChat": has_key, "canOrganize": has_key,
+         "models": [{"id": m["id"], "name": m["name"]} for m in deepseek_api.cached_models()] if has_key else [],
+         "model": settings.deepseek_model, "modelState": deepseek_api.model_state(settings.deepseek_model),
+         "canRefresh": has_key},
         {"id": "antigravity", "name": "Google Antigravity", "logo": "G", "kind": t("订阅额度（Gemini Pro）"),
          "state": "ok" if agy else "off", "stateText": t("已安装") if agy else t("没找到 agy 命令行"),
          "desc": t("通过 agy 命令行。每次对话时临时给它读记忆的权限，你自己打开 Antigravity 时它看不到记忆。"),
          "canChat": bool(agy), "canOrganize": False, "install": None if agy else _install_info("antigravity"),
          "models": [{"id": m["modelId"], "name": m.get("name") or m["modelId"]} for m in agy_models()] if agy else [],
-         "model": settings.antigravity_model},
+         "model": settings.antigravity_model, "modelState": agy_model_state(settings.antigravity_model),
+         "canRefresh": bool(agy)},
         {"id": "claude", "name": "Claude", "logo": "C", "kind": t("订阅额度"),
          "state": "warn" if claude else "off",
          "stateText": t("检测到命令行（聊天接入还在做）") if claude else t("没找到 Claude Code"),
@@ -538,11 +667,13 @@ def detect_brains(settings: Settings) -> list[dict]:
 class DeepSeekBrain:
     name = "deepseek"
 
-    def __init__(self, ops: ReadOps, settings: Settings) -> None:
+    def __init__(self, ops: ReadOps, settings: Settings, extra: str = "", anchor: dict | None = None) -> None:
         self.ops = ops
         self.settings = settings
+        self.extra = extra
+        self.anchor = anchor if anchor is not None else {"ts": ""}   # 分块窗口的起点（ChatService 保存，跨消息不变）
 
-    images_ok = True   # 带图时换用能看图的模型（settings.deepseek_vision_model）
+    images_ok = True   # 带图时换用能看图的模型（deepseek_api.vision_model）
 
     def reply(self, text: str, history: list[dict], images: list[bytes] | None = None) -> Iterator[dict]:
         try:
@@ -555,23 +686,26 @@ class DeepSeekBrain:
             return
         # 记忆直接放进系统提示（程序自己读，0.1 秒），工具里去掉 get_user_context，省掉一整轮来回
         yield {"type": "tool", "text": tool_label("get_user_context")}
-        msgs: list[dict] = [{"role": "system", "content": deepseek_system_prompt(self.ops)}]
-        for h in history[-2 * self.settings.chat_history_turns:]:
+        msgs: list[dict] = [{"role": "system", "content": deepseek_system_prompt(self.ops, self.extra)}]
+        win, self.anchor["ts"] = history_window(history, 2 * self.settings.chat_history_turns, self.anchor.get("ts", ""))
+        for h in win:
             msgs.append({"role": "user" if h["role"] == "me" else "assistant", "content": _with_image_note(h)})
         model = self.settings.deepseek_model
+        # 「现在时间」每分钟都变，放在最后这条消息里：前面的系统提示和历史才能命中提示词缓存（参考 Kizuna 的「系统层冻结」）
+        now_line = "（现在时间：" + clock.now().strftime("%Y-%m-%d %H:%M") + "）\n"
         if images:   # OpenAI 兼容格式：文字 + 图片块
-            model = self.settings.deepseek_vision_model or model
-            msgs.append({"role": "user", "content": [{"type": "text", "text": text or IMAGE_ONLY_PROMPT}] + [
+            model = deepseek_api.vision_model(model, self.settings.deepseek_vision_model)
+            msgs.append({"role": "user", "content": [{"type": "text", "text": now_line + (text or IMAGE_ONLY_PROMPT)}] + [
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")}}
                 for raw in images]})
         else:
-            msgs.append({"role": "user", "content": text})
+            msgs.append({"role": "user", "content": now_line + text})
         tools = [s for s in READ_TOOL_SCHEMAS if s["function"]["name"] != "get_user_context"]
         with httpx.Client(timeout=httpx.Timeout(120.0)) as client:
             for _ in range(8):  # 最多 8 轮工具调用
                 body = {"model": model, "messages": msgs, "tools": tools,
-                        "temperature": 0.7, "stream": True}
-                content, calls, err = "", [], None
+                        "temperature": 0.7, "stream": True, **deepseek_api.request_extras(model)}
+                content, reasoning, calls, err = "", "", [], None
                 with client.stream("POST", self.settings.deepseek_base_url.rstrip("/") + "/chat/completions",
                                    headers={"Authorization": f"Bearer {key}"}, json=body) as r:
                     if r.status_code != 200:
@@ -582,6 +716,8 @@ class DeepSeekBrain:
                             if kind == "delta":
                                 content += value
                                 yield {"type": "delta", "text": value}   # 边生成边显示
+                            elif kind == "reasoning":
+                                reasoning += value   # 不显示，但用了工具时要原样带回去
                             else:
                                 calls = value
                 if err:
@@ -589,7 +725,7 @@ class DeepSeekBrain:
                     return
                 if not calls:
                     return
-                msgs.append({"role": "assistant", "content": content, "tool_calls": calls})
+                msgs.append(deepseek_api.assistant_message(content, calls, reasoning))
                 for c in calls:
                     name = c["function"]["name"]
                     yield {"type": "tool", "text": tool_label(name)}
@@ -599,12 +735,14 @@ class DeepSeekBrain:
 
 
 def _read_openai_stream(r: httpx.Response) -> Iterator[tuple[str, Any]]:
-    """读 OpenAI 兼容的流式回复。产出 ("delta", 文字片段)，最后如果有工具调用产出 ("calls", 完整列表)。
+    """读 OpenAI 兼容的流式回复。产出 ("delta", 文字片段)、("reasoning", 思考片段)，最后如果有工具调用产出 ("calls", 完整列表)。
     服务器没按流式回（直接给整段 JSON）时也能处理。"""
     if "text/event-stream" not in r.headers.get("content-type", ""):
         msg = json.loads(r.read())["choices"][0]["message"]
         if msg.get("content"):
             yield "delta", msg["content"]
+        if msg.get("reasoning_content"):
+            yield "reasoning", msg["reasoning_content"]
         if msg.get("tool_calls"):
             yield "calls", msg["tool_calls"]
         return
@@ -621,6 +759,8 @@ def _read_openai_stream(r: httpx.Response) -> Iterator[tuple[str, Any]]:
             continue
         if delta.get("content"):
             yield "delta", delta["content"]
+        if delta.get("reasoning_content"):
+            yield "reasoning", delta["reasoning_content"]
         for tc in delta.get("tool_calls") or []:   # 工具调用是一小段一小段拼起来的
             c = calls.setdefault(tc.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
             c["id"] = tc.get("id") or c["id"]
@@ -637,21 +777,27 @@ class AcpBrain:
 
     name = "antigravity"
 
-    def __init__(self, exe: str, settings: Settings, ops: ReadOps | None = None) -> None:
+    def __init__(self, exe: str, settings: Settings, ops: ReadOps | None = None,
+                 workdir_name: str = "antigravity", guide: str = COMPANION_GUIDE) -> None:
+        """workdir_name / guide：群聊 Bot 用自己的文件夹和说明（groupbot.py，不接个人记忆）。"""
         self.exe = exe
         self.settings = settings
         self.ops = ops
-        self.workdir = paths.agent_workdir("antigravity")
+        self.workdir = paths.agent_workdir(workdir_name)
         for fname in ("AGENTS.md", "GEMINI.md"):
-            (self.workdir / fname).write_text(COMPANION_GUIDE, encoding="utf-8")
+            (self.workdir / fname).write_text(guide, encoding="utf-8")
         self.proc: subprocess.Popen | None = None
         self.q: queue.Queue = queue.Queue()
         self.session: str | None = None
         self._id = 0
         self._lock = threading.Lock()
         self._model_applied = ""     # 当前会话实际在用的模型
+        self._available: list[str] = []   # 这个会话里 agy 说能用的模型
+        self._turns = 0              # 这个会话已经聊了几轮（太多就换新会话，见 ACP_SESSION_MAX_TURNS）
         self._ctx_at = 0.0           # 上次把记忆附进消息的时间（0 = 这个会话还没附过）
         self.images_ok: bool | None = None   # 能不能收图片：启动时 agy 自己说（promptCapabilities.image）；没启动过 = 不知道
+        self.extra_guide: Any = lambda: ""   # QQ 上的回复方式（ChatService 设置）
+        self._guide_sent = ""        # 这个会话里已经告诉过它的版本（变了才再说一次）
 
     # -- 进程与收发 --
     def _start(self) -> None:
@@ -718,12 +864,16 @@ class AcpBrain:
                 elif web:
                     on_event({"type": "tool", "text": web})
                 elif u.get("kind") in ("read", "edit", "delete", "move", "execute"):
-                    on_event({"type": "tool", "text": t("想读写文件或运行命令（已拒绝）")})
+                    on_event({"type": "tool", "text": t("用了电脑：{name}", name=title[:60]) if self.allow_all()
+                              else t("想读写文件或运行命令（已拒绝）")})
                 elif u.get("kind") != "think":
                     on_event({"type": "tool", "text": t("想使用工具：{name}", name=title[:40])})
         elif meth == "session/request_permission":
             tc = m.get("params", {}).get("toolCall", {})
-            allowed, why = permission_for(tc)
+            full = self.allow_all()
+            allowed, why = permission_for(tc, full)
+            if full:
+                log.info("助手：放行了 %s", str(tc.get("title"))[:120])
             want = "allow_once" if allowed else "reject_once"
             opts = m["params"].get("options", [])
             choice = next((o["optionId"] for o in opts if o.get("kind") == want), None)
@@ -734,6 +884,10 @@ class AcpBrain:
                         else {"outcome": {"outcome": "cancelled"}}})
         elif "id" in m and meth:  # 其他请求（读写文件、终端……）一律拒绝
             self._send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not allowed"}})
+
+    def allow_all(self) -> bool:
+        """这个会话的工具请求是不是全部放行。聊天、群聊永远不是；只有干活的助手（worker.Worker）在主人打开开关时是。"""
+        return False
 
     @staticmethod
     def _is_memory_tool(tool_call: dict) -> bool:
@@ -762,9 +916,12 @@ class AcpBrain:
         res = r["result"]
         self.session = res["sessionId"]
         self._ctx_at = 0.0
+        self._turns = 0
+        self._guide_sent = ""
         self._model_applied = (res.get("models") or {}).get("currentModelId", "")
-        models = (res.get("models") or {}).get("availableModels") or []
-        if models:   # 记下它支持哪些模型，「由谁来回答」页的档位下拉框用
+        models = [m for m in (res.get("models") or {}).get("availableModels") or [] if isinstance(m, dict) and m.get("modelId")]
+        self._available = [m["modelId"] for m in models]
+        if models:   # 记下它支持哪些模型，「由谁来回答」页的档位下拉框用（官方换了模型，这里也跟着变）
             (self.workdir / "models.json").write_text(json.dumps(models, ensure_ascii=False), encoding="utf-8")
 
     def _apply_model(self) -> None:
@@ -772,11 +929,23 @@ class AcpBrain:
         want = self.settings.antigravity_model
         if not want or want == self._model_applied or not self.session:
             return
+        if self._available and want not in self._available:
+            # 选的模型官方已经下架或改名：不硬切（会报错），先用 agy 默认的；界面上会提示重新选
+            log.warning("agy 已经没有模型 %s，先用默认的 %s", want, self._model_applied)
+            return
         r = self._request("session/set_model", {"sessionId": self.session, "modelId": want}, 30)
         if "error" in r:
             log.warning("agy 切换模型 %s 失败：%s", want, str(r["error"])[:200])
         else:
             self._model_applied = want
+
+    def refresh_models(self) -> list[dict]:
+        """「刷新模型列表」：开一个新会话，agy 会报告现在能用哪些模型（顺便存下来）。"""
+        with self._lock:
+            self.session = None
+            self._ensure_session()
+            self._apply_model()
+        return agy_models()
 
     def warmup(self) -> None:
         """打开「陪我聊聊」页时在后台先启动 agy、建好会话，第一句话就不用再等这几秒。"""
@@ -800,6 +969,8 @@ class AcpBrain:
         def work() -> None:
             with self._lock:
                 try:
+                    if self._turns >= ACP_SESSION_MAX_TURNS:
+                        self.session = None   # 聊太久了：换个新会话，免得上下文越滚越长（参考 Kizuna 的单轮折叠）
                     self._ensure_session()
                     self._apply_model()
                     if images and not self.images_ok:   # 不悄悄丢图：直接告诉用户
@@ -807,19 +978,27 @@ class AcpBrain:
                         events.put(None)
                         return
                     prompt = text or (IMAGE_ONLY_PROMPT if images else "")
+                    # 现在时间每轮都带上（记忆里只写日期，见 memory/context.py）
+                    prompt = "（现在时间：" + clock.now().strftime("%Y-%m-%d %H:%M") + "）\n" + prompt
                     if time.time() - self._ctx_at > CONTEXT_REFRESH_SECONDS:
                         # 新会话（或聊了很久）：把程序读好的记忆附在前面，AI 不用自己再去读
                         if self.ops is not None:
                             events.put({"type": "tool", "text": tool_label("get_user_context")})
-                            prompt = memory_block(self.ops) + "\n\n---\n用户说：" + prompt
+                            prompt = (memory_block(self.ops) + recent_dialog(history) +
+                                      "\n\n---\n用户说：" + prompt)
                         else:
                             prompt = "（这是新的一次对话。请先调用 awy-memory 的 get_user_context 了解用户，再回应。）\n\n" + prompt
                         self._ctx_at = time.time()
+                    guide = self.extra_guide() or ""
+                    if guide != self._guide_sent:   # QQ 上的回复方式：新会话或开关变了才说（不每轮重复，省额度）
+                        prompt = (guide + "\n\n---\n" if guide else "（QQ 上的特殊写法已经关掉，照常回复。）\n") + prompt
+                        self._guide_sent = guide
                     blocks = [{"type": "text", "text": prompt}] + [
                         {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")}
                         for raw in images or []]
                     r = self._request("session/prompt", {"sessionId": self.session, "prompt": blocks},
                                       600, on_event=events.put)
+                    self._turns += 1
                     result.update(r)
                 except Exception as e:
                     result["error"] = str(e)
@@ -835,6 +1014,30 @@ class AcpBrain:
         if "error" in result:
             yield {"type": "error", "text": t("Antigravity 出错：{e}", e=result["error"])}
 
+    def oneshot(self, prompt: str, images: list[bytes]) -> str:
+        """临时开一个不带记忆工具的新会话问一句（给表情包起名用），不进聊天记录、不动正在聊的会话。"""
+        with self._lock:
+            if self.proc is None or self.proc.poll() is not None:
+                self._start()
+            if images and self.images_ok is False:
+                raise RuntimeError(t("这个版本的 Antigravity 不收图片"))
+            r = self._request("session/new", {"cwd": str(self.workdir), "mcpServers": []}, 120)
+            if "error" in r:
+                raise RuntimeError(str(r["error"])[:200])
+            sid = r["result"]["sessionId"]
+            want = self.settings.antigravity_model
+            models = [m.get("modelId") for m in (r["result"].get("models") or {}).get("availableModels") or [] if isinstance(m, dict)]
+            if want and want in models:
+                self._request("session/set_model", {"sessionId": sid, "modelId": want}, 60)
+            parts: list[str] = []
+            blocks = [{"type": "text", "text": prompt}] + [
+                {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")} for raw in images]
+            r = self._request("session/prompt", {"sessionId": sid, "prompt": blocks}, 300,
+                              on_event=lambda ev: parts.append(ev["text"]) if ev.get("type") == "delta" else None)
+            if "error" in r:
+                raise RuntimeError(str(r["error"])[:200])
+            return "".join(parts)
+
     def close(self) -> None:
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
@@ -846,16 +1049,19 @@ class ChatService:
         self.ops = ops
         self.settings = settings
         self._acp: AcpBrain | None = None
+        self.extra_guide: Any = lambda: ""   # QQ 上的回复方式（Core 接到 qqtools.guide）
+        self._history_anchor: dict = {"ts": ""}   # DeepSeek 带历史的分块窗口起点（见 history_window）
 
-    def _brain(self):
-        if self.settings.chat_brain == "antigravity":
+    def _brain(self, brain_id: str | None = None):
+        if (brain_id or self.settings.chat_brain) == "antigravity":
             exe = find_agy()
             if not exe:
                 raise RuntimeError(t("没找到 agy 命令行"))
             if self._acp is None:
                 self._acp = AcpBrain(exe, self.settings, self.ops)
+            self._acp.extra_guide = self.extra_guide
             return self._acp
-        return DeepSeekBrain(self.ops, self.settings)
+        return DeepSeekBrain(self.ops, self.settings, self.extra_guide() or "", self._history_anchor)
 
     def warmup(self) -> None:
         """进入聊天页时调用：用 Antigravity 的话提前把它启动好；DeepSeek 不需要预热。"""
@@ -865,30 +1071,65 @@ class ChatService:
             except RuntimeError:
                 pass
 
+    def refresh_models(self, brain_id: str) -> list[dict]:
+        """「由谁来回答」页的「刷新模型列表」。返回 [{id, name}]；出错抛 RuntimeError（文字给用户看）。"""
+        if brain_id == "deepseek":
+            try:
+                key = vault.unprotect(self.settings.deepseek_api_key_protected)
+            except (OSError, ValueError) as e:
+                raise RuntimeError(t("读取 API Key 失败：{e}", e=e)) from None
+            if not key:
+                raise RuntimeError(t("还没有填 DeepSeek API Key（在「设置」里填）"))
+            try:
+                models = deepseek_api.fetch_models(self.settings.deepseek_base_url, key)
+            except (httpx.HTTPError, ValueError) as e:
+                raise RuntimeError(t("没拿到模型列表：{e}", e=str(e)[:200])) from None
+            return [{"id": m["id"], "name": m["name"]} for m in models]
+        if brain_id == "antigravity":
+            exe = find_agy()
+            if not exe:
+                raise RuntimeError(t("没找到 agy 命令行"))
+            if self._acp is None:
+                self._acp = AcpBrain(exe, self.settings, self.ops)
+            try:
+                models = self._acp.refresh_models()
+            except Exception as e:
+                self._acp.session = None
+                raise RuntimeError(t("没拿到模型列表：{e}", e=str(e)[:200])) from None
+            return [{"id": m["modelId"], "name": m.get("name") or m["modelId"]} for m in models]
+        raise RuntimeError(t("这个 AI 没有模型列表"))
+
     def image_support(self) -> dict[str, bool | None]:
         """各个大脑能不能看图：True / False / None（还不知道：Antigravity 要启动过一次才知道）。"""
         return {"deepseek": DeepSeekBrain.images_ok, "antigravity": self._acp.images_ok if self._acp else None}
 
-    def send(self, text: str, images: list[bytes] | None = None) -> Iterator[dict]:
+    def send(self, text: str, images: list[bytes] | None = None, via: str = "",
+             brain_id: str | None = None) -> Iterator[dict]:
+        """via：从哪里聊的（"" = 程序里，"qq" = QQ 私人 Bot）；brain_id：这次由谁回答（默认跟「陪我聊聊」一样）。
+        QQ 和程序里是同一段对话：历史一起带上，记录里标上来源。"""
         text = text.strip()
         images = images or []
+        brain_id = brain_id or self.settings.chat_brain
         if not text and not images:
             return
-        if images and self.image_support().get(self.settings.chat_brain) is False:
+        if images and self.image_support().get(brain_id) is False:
             yield {"type": "error", "text": t("现在选的大脑看不了图片。去「由谁来回答」换一个，或者只发文字")}
             return
-        history = load_history(2 * self.settings.chat_history_turns)
+        history = load_history(history_limit(self.settings.chat_history_turns))
         refs = save_images(images) if images else []
-        append_history("me", text, self.settings.chat_brain, images=refs)
+        append_history("me", text, brain_id, images=refs, via=via)
         self.ops.user_said = text   # leave_note 核对「记住 / 纠正」是不是用户本人说的
         try:
-            brain = self._brain()
+            brain = self._brain(brain_id)
         except RuntimeError as e:
             yield {"type": "error", "text": str(e)}
             return
         parts: list[str] = []
         tools: list[str] = []
-        for ev in brain.reply(text, history, images):
+        prompt = text
+        if via == "qq":   # 让她知道这条是在 QQ 上说的（QQ 上的回复方式见系统提示）
+            prompt = "[QQ] " + (text or IMAGE_ONLY_PROMPT)
+        for ev in brain.reply(prompt, history, images):
             if ev["type"] == "delta":
                 parts.append(ev["text"])
             elif ev["type"] == "tool":
@@ -896,7 +1137,77 @@ class ChatService:
             yield ev
         answer = "".join(parts).strip()
         if answer:
-            append_history("ai", answer, brain.name, tools)
+            append_history("ai", answer, brain.name, tools, via=via)
+
+    def reply_text(self, text: str, via: str = "", brain_id: str | None = None,
+                   images: list[bytes] | None = None) -> str:
+        """不用边收边显示的地方（QQ）：整句回复；只有出错时返回 "（这次没回成：…）"。"""
+        parts: list[str] = []
+        err = ""
+        for ev in self.send(text, images=images, via=via, brain_id=brain_id):
+            if ev["type"] == "delta":
+                parts.append(ev["text"])
+            elif ev["type"] == "error":
+                err = ev["text"]
+        answer = "".join(parts).strip()
+        if answer:
+            return answer
+        return f"（这次没回成：{err}）" if err else ""
+
+    def proactive_text(self, prompt: str, brain_id: str | None = None) -> str:
+        """主动找主人（proactive.py）：程序到点提醒她，问她要不要说点什么。提醒不存进聊天记录（那不是用户说的），
+        她的回复存成 QQ 上的一条。出错返回 ""（主动消息不发错误提示）。"""
+        brain_id = brain_id or self.settings.chat_brain
+        history = load_history(history_limit(self.settings.chat_history_turns))
+        self.ops.user_said = ""   # 这次不是用户说的话：她不能说「用户让我记住」
+        try:
+            brain = self._brain(brain_id)
+        except RuntimeError:
+            return ""
+        parts: list[str] = []
+        tools: list[str] = []
+        for ev in brain.reply(prompt, history, []):
+            if ev["type"] == "delta":
+                parts.append(ev["text"])
+            elif ev["type"] == "tool":
+                tools.append(ev["text"])
+            elif ev["type"] == "error":
+                log.warning("主动联系时 AI 出错：%s", ev["text"])
+                return ""
+        answer = "".join(parts).strip()
+        if answer:
+            append_history("ai", answer, brain.name, tools, via="qq")
+        return answer
+
+    def describe_images(self, prompt: str, jpegs: list[bytes], brain_id: str | None = None) -> str:
+        """让 AI 看几张图回一段话（给表情包起名、分类）。不进聊天记录。出错抛 RuntimeError。"""
+        brain_id = brain_id or self.settings.chat_brain
+        if brain_id == "antigravity":
+            exe = find_agy()
+            if not exe:
+                raise RuntimeError(t("没找到 agy 命令行"))
+            if self._acp is None:
+                self._acp = AcpBrain(exe, self.settings, self.ops)
+            return self._acp.oneshot(prompt, jpegs)
+        try:
+            key = vault.unprotect(self.settings.deepseek_api_key_protected)
+        except (OSError, ValueError) as e:
+            raise RuntimeError(t("读取 API Key 失败：{e}", e=e)) from None
+        if not key:
+            raise RuntimeError(t("还没有填 DeepSeek API Key（在「设置」里填）"))
+        model = deepseek_api.vision_model(self.settings.deepseek_model, self.settings.deepseek_vision_model)
+        body = {"model": model, "temperature": 0.3, "stream": False, **deepseek_api.request_extras(model),
+                "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}] + [
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(j).decode("ascii")}}
+                    for j in jpegs]}]}
+        try:
+            r = httpx.post(self.settings.deepseek_base_url.rstrip("/") + "/chat/completions", json=body,
+                           headers={"Authorization": f"Bearer {key}"}, timeout=120)
+        except httpx.HTTPError as e:
+            raise RuntimeError(t("连不上 DeepSeek：{e}", e=str(e)[:200])) from None
+        if r.status_code != 200:
+            raise RuntimeError(t("DeepSeek 返回错误 {code}：{detail}", code=r.status_code, detail=r.text[:200]))
+        return ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
 
     def close(self) -> None:
         if self._acp:

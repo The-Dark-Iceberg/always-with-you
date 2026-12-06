@@ -77,9 +77,11 @@ Name: "{userdesktop}\{cm:AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopi
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AlwaysWithYou"; ValueData: """{app}\{#AppExe}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent
+; 通过资源管理器打开程序，而不是由安装程序直接启动：安装程序开着 Windows 的 RedirectionGuard，
+; 直接启动的子进程会继承它，结果不跟随普通用户建的目录链接（Junction），比如 ~/.claude/skills 下的 Skill（2026-12-05 用户遇到）
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; 程序里「检查更新」是静默安装（/SILENT），上面那行会被跳过；这一行负责装完把程序重新打开
-Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden; RunOnceId: "KillApp"

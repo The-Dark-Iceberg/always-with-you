@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from awy import deepseek_api
 from awy.i18n import t
 from awy.ops import WRITE_TOOL_SCHEMAS, WriteOps, call_write_tool
 from awy.organize import rules_text
@@ -45,7 +46,8 @@ def run(ops: WriteOps, *, api_key: str, base_url: str, model: str, task: str, ma
             r = client.post(
                 base_url.rstrip("/") + "/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={"model": model, "messages": messages, "tools": WRITE_TOOL_SCHEMAS, "temperature": 0.2},
+                json={"model": model, "messages": messages, "tools": WRITE_TOOL_SCHEMAS, "temperature": 0.2,
+                      **deepseek_api.request_extras(model)},   # 新模型默认开着深度思考：整理时关掉，省钱
             )
             if r.status_code != 200:
                 res.summary = f"DeepSeek 返回错误 {r.status_code}：{r.text[:300]}"
@@ -61,7 +63,8 @@ def run(ops: WriteOps, *, api_key: str, base_url: str, model: str, task: str, ma
                 res.ok = True
                 res.summary = (msg.get("content") or "").strip() or "整理完成"
                 return res
-            messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+            messages.append(deepseek_api.assistant_message(msg.get("content") or "", calls,
+                                                           msg.get("reasoning_content") or ""))
             for c in calls:
                 name = c["function"]["name"]
                 out = call_write_tool(ops, name, c["function"].get("arguments") or "{}")

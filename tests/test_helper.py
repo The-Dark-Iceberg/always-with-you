@@ -1,0 +1,450 @@
+"""干活的助手（决定 0020，试验）：聊天的她写 [交给助手:…]，单独的 Antigravity 会话去做（全部放行），
+做完程序转告她、图片直接发；会话满了换新的并删掉旧的。这里用假的 agy，不花额度、不碰真实的 ~/.gemini。"""
+
+import json
+import queue
+import time
+
+import httpx
+
+from awy import chat, qq, qqtools, vault, worker
+from awy.config import Settings
+
+OWNER, BOT = "20001", "20002"
+EXEC = {"kind": "execute", "title": "python krea_gen.py --prompt x", "name": "run_command"}
+
+
+# ---- 审批 ----------------------------------------------------------------------------------
+def test_permission_full_allows_everything():
+    assert chat.permission_for(EXEC) == (False, "kind=execute")
+    assert chat.permission_for(EXEC, full=True) == (True, "full")
+    assert chat.permission_for({"kind": "delete", "title": "rm x"}, full=True)[0] is True
+
+
+def _permission_answer(brain):
+    sent = []
+    brain._send = sent.append
+    brain._handle({"id": 7, "method": "session/request_permission", "params": {
+        "toolCall": EXEC, "options": [{"optionId": "a", "kind": "allow_once"}, {"optionId": "r", "kind": "reject_once"}]}}, None)
+    return sent[0]["result"]["outcome"]["optionId"]
+
+
+def test_chat_session_never_full_but_helper_follows_switch():
+    s = Settings(chat_brain="antigravity", qq_full_access=True)
+    assert _permission_answer(chat.AcpBrain("agy", s)) == "r"         # 聊天的会话：开关开着也不放行
+    helper = worker._make_acp(lambda: s, "agy")
+    assert _permission_answer(helper) == "a"
+    s.qq_full_access = False                                          # 中途关掉：马上拒绝
+    assert _permission_answer(helper) == "r"
+    assert helper.workdir.name == "antigravity-worker"
+    assert "汇报" in (helper.workdir / "AGENTS.md").read_text(encoding="utf-8")
+
+
+# ---- 她这边 ----------------------------------------------------------------------------------
+def _settings(**kw):
+    return Settings(qq_enabled=True, qq_self_decide=True, qq_owner=OWNER, chat_brain="deepseek", **kw)
+
+
+def test_extract_tasks_and_guide():
+    rest, tasks = qqtools.extract_tasks("好，我让助手去画～[分条][交给助手:用 krea-aurora 画她熬夜写代码，竖图，2MP]")
+    assert tasks == ["用 krea-aurora 画她熬夜写代码，竖图，2MP"] and "交给助手" not in rest
+    assert "[交给助手:任务]" not in qqtools.guide(_settings(), [])
+    g = qqtools.guide(_settings(qq_full_access=True), [])               # 聊天用 DeepSeek 也行：助手自己用 agy
+    assert "[交给助手:任务]" in g and "[QQ·助手]" in g
+
+
+class Nap:
+    def __init__(self):
+        self.calls = []
+
+    def handler(self, request):
+        body = json.loads(request.content or b"{}")
+        self.calls.append((request.url.path.strip("/"), body))
+        return httpx.Response(200, json={"status": "ok", "retcode": 0, "data": {}})
+
+    def texts(self):
+        return [seg["data"].get("text") for a, b in self.calls if a == "send_private_msg" for seg in b["message"]]
+
+
+def _bridge(s):
+    nap = Nap()
+    s.qq_token_protected = vault.protect("t")
+    b = qq.QQBridge(lambda: s, lambda text, images=None: "", client_factory=lambda: httpx.Client(transport=httpx.MockTransport(nap.handler)))
+    b.pause = lambda secs: None
+    b.self_id = BOT
+    return b, nap
+
+
+def test_deliver_hands_task_without_sending_it():
+    s = _settings(qq_full_access=True)
+    b, nap = _bridge(s)
+    got = []
+    b.on_helper_task = got.append
+    assert b.deliver("好，我让助手去画[交给助手:画一张猫，2MP]", allow_tasks=True)
+    assert got == ["画一张猫，2MP"]
+    assert nap.texts() == ["好，我让助手去画"]                          # 任务不发给主人
+    b.deliver("[交给助手:再画一张]")                                     # 主动找你 / 转告结果时：不认新任务
+    assert got == ["画一张猫，2MP"]
+    s.qq_full_access = False
+    b.deliver("[交给助手:画狗]", allow_tasks=True)                       # 助手关着：当普通文字
+    assert got == ["画一张猫，2MP"] and "[交给助手:画狗]" in nap.texts()[-1]
+
+
+def test_local_image_only_when_helper_on(tmp_path):
+    img = tmp_path / "成图.png"
+    img.write_bytes(b"\x89PNG fake")
+    book = qqtools.StickerBook(lambda: _settings())
+    off = qqtools.plan_reply(f"[本机图片:{img}]", _settings(), book)
+    assert off[0]["msg"][0]["type"] == "text"
+    assert qqtools.plan_reply(f"[本机图片:{img}]", _settings(qq_full_access=True), book)[0]["msg"][0]["type"] == "image"
+    bad = qqtools.plan_reply(f"[本机图片:{tmp_path / 'a.txt'}]", _settings(qq_full_access=True), book)
+    assert "没发出去" in bad[0]["msg"][0]["data"]["text"]
+    assert qqtools.local_image("相对路径.png") is None
+
+
+# ---- 助手 ----------------------------------------------------------------------------------
+def test_parse_report():
+    r = worker.parse_report("开始画了\n[汇报] 用极光旧梦画好了，种子 123\n[本机图片:D:\\out\\a_成图.png]\n[完成]")
+    assert r["done"] and r["ok"] and r["images"] == ["D:\\out\\a_成图.png"] and r["summary"] == "用极光旧梦画好了，种子 123"
+    r = worker.parse_report("[汇报] ComfyUI 没开\n[没做成:ComfyUI 没开着]")
+    assert r["done"] and not r["ok"] and r["reason"] == "ComfyUI 没开着"
+    assert not worker.parse_report("好的，我先读一下技能说明")["done"]
+
+
+class FakeProc:
+    def __init__(self):
+        self.dead = False
+
+    def poll(self):
+        return 0 if self.dead else None
+
+    def wait(self, t=None):
+        return 0
+
+
+class FakeAcp:
+    """按剧本回话：每次 prompt 取一段 (这一轮里说的, 这一轮之后才说的)。"""
+
+    def __init__(self, workdir, script):
+        self.workdir = workdir
+        self.script = list(script)
+        self.q = queue.Queue()
+        self.session = None
+        self.proc = None
+        self.tasks = self.used = 0
+        self.last_seen = time.time()
+        self.prompts, self.made = [], []
+
+    def new_session(self):
+        self.proc = FakeProc()
+        self.session = f"0000000{len(self.made)}-0000-0000-0000-000000000000"
+        self.made.append(self.session)
+        self.tasks = self.used = 0
+        conv = chat.AGY_CLI_DIR / "conversations"
+        conv.mkdir(parents=True, exist_ok=True)
+        (conv / f"{self.session}.db").write_bytes(b"xx" + str(self.workdir).encode("utf-8"))
+        (conv / f"{self.session}.db-wal").write_bytes(b"")
+        (conv / f"{self.session}.db-shm").write_bytes(bytes(16))
+        (chat.AGY_CLI_DIR / "brain" / self.session).mkdir(parents=True, exist_ok=True)
+
+    def _request(self, method, params, timeout, on_event=None):
+        self.prompts.append(params["prompt"][0]["text"])
+        now, later = self.script.pop(0) if self.script else ("", [])
+        if now:
+            on_event({"type": "delta", "text": now})
+        for t in later:
+            self.q.put({"text": t})
+        self.last_seen = time.time()
+        return {"result": {}}
+
+    def _handle(self, m, on_event):
+        self.last_seen = time.time()
+        if on_event:
+            on_event({"type": "delta", "text": m["text"]})
+
+    def _send(self, obj):
+        pass
+
+    def apply_model(self):
+        self.applied = getattr(self, "applied", 0) + 1
+
+    def close(self):
+        if self.proc:
+            self.proc.dead = True
+
+
+def _worker(tmp_path, script):
+    s = Settings(qq_full_access=True)
+    wd = tmp_path / "data" / "agents" / "antigravity-worker"
+    wd.mkdir(parents=True)
+    fake = FakeAcp(wd, script)
+    return s, worker.Worker(lambda: s, acp_factory=lambda: fake), fake
+
+
+def test_waits_for_report_after_turn_ends(tmp_path):
+    """实测的样子：这一轮只说「开始画了」，图画好以后才在这一轮之外汇报。"""
+    _, w, fake = _worker(tmp_path, [("好的，开始画了", ["画好啦\n[汇报] 极光旧梦，种子 42\n", "[本机图片:D:\\o\\x_成图.png]\n[完成]"])])
+    r = w.run("用 krea-aurora 画一张猫")
+    assert r["ok"] and r["images"] == ["D:\\o\\x_成图.png"] and "种子 42" in r["summary"]
+    assert fake.prompts[0].startswith("用 krea-aurora 画一张猫") and "[完成]" in fake.prompts[0]
+
+
+def test_nudges_when_quiet_then_gives_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "IDLE_NUDGE", 0.2)
+    _, w, fake = _worker(tmp_path, [("在画了", []), ("", []), ("", [])])
+    r = w.run("画")
+    assert not r["ok"] and "没汇报" in r["reason"]
+    assert fake.prompts[1:] == [worker.NUDGE, worker.NUDGE]
+    assert fake.session is None                                        # 这个会话不再用，删掉了
+    assert not (chat.AGY_CLI_DIR / "conversations" / f"{fake.made[0]}.db").exists()
+
+
+def test_nudge_gets_report(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "IDLE_NUDGE", 0.2)
+    _, w, _ = _worker(tmp_path, [("在画了", []), ("[汇报] 好了\n[完成]", [])])
+    assert w.run("画")["ok"]
+
+
+def test_full_session_is_replaced_and_old_one_deleted(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "MAX_TASKS_PER_SESSION", 2)
+    ok = ("[汇报] 好了\n[完成]", [])
+    _, w, fake = _worker(tmp_path, [ok, ok, ok])
+    conv = chat.AGY_CLI_DIR / "conversations"
+    mine = conv / "11111111-1111-1111-1111-111111111111.db"           # 别的会话（私聊的）：绝不能删
+    conv.mkdir(parents=True, exist_ok=True)
+    mine.write_bytes(str(tmp_path / "data" / "agents" / "antigravity").encode("utf-8"))
+    w._cleaned = True
+    for _ in range(3):
+        assert w.run("画")["ok"]
+    assert len(fake.made) == 2
+    assert not (conv / f"{fake.made[0]}.db").exists() and not (chat.AGY_CLI_DIR / "brain" / fake.made[0]).exists()
+    assert not list(conv.glob(f"{fake.made[0]}*"))                    # SQLite 的 -wal / -shm 也一起删了
+    assert (conv / f"{fake.made[1]}.db").exists() and mine.exists()
+
+
+def test_delete_session_only_if_it_is_the_helpers(tmp_path):
+    wd = tmp_path / "data" / "agents" / "antigravity-worker"
+    conv = chat.AGY_CLI_DIR / "conversations"
+    conv.mkdir(parents=True)
+    sid = "22222222-2222-2222-2222-222222222222"
+    (conv / f"{sid}.db").write_bytes(str(tmp_path / "data" / "agents" / "antigravity").encode("utf-8"))
+    assert not chat.delete_agy_session(sid, wd)                       # 私聊的会话：不认
+    assert (conv / f"{sid}.db").exists()
+    assert not chat.delete_agy_session("../../etc", wd)
+
+
+def test_busy_rejects_second_task(tmp_path):
+    _, w, _ = _worker(tmp_path, [])
+    done = []
+    w.busy = True
+    assert w.submit("再画一张", lambda t, r: done.append(r)) == "busy"
+    w.busy = False
+    s2 = Settings(qq_full_access=False)
+    assert worker.Worker(lambda: s2).submit("画", lambda t, r: None) == "主人没打开助手"
+
+
+def test_submit_runs_in_background_and_reports(tmp_path):
+    _, w, _ = _worker(tmp_path, [("[汇报] 好了\n[完成]", [])])
+    w._cleaned = True
+    done = []
+    assert w.submit("画", lambda t, r: done.append((t, r))) == "ok"
+    for _ in range(100):
+        if done:
+            break
+        time.sleep(0.05)
+    assert done and done[0][1]["ok"] and not w.busy and w.last["ok"]
+
+
+# ---- 程序把结果转告她、发图 --------------------------------------------------------------------
+def _core(monkeypatch):
+    import awy.core as core_mod
+    monkeypatch.setattr(core_mod.ServerThread, "start", lambda self: None)
+    from awy.core import Core
+    core = Core()
+    core.settings.qq_owner = OWNER
+    core.settings.qq_full_access = True
+    nap = Nap()
+    core.settings.qq_token_protected = vault.protect("t")
+    core.qq.client_factory = lambda: httpx.Client(transport=httpx.MockTransport(nap.handler))
+    core.qq.pause = lambda secs: None
+    core.qq_server = object()       # 当成 QQ 在跑
+    return core, nap
+
+
+def test_result_goes_through_her_then_images(monkeypatch, tmp_path):
+    core, nap = _core(monkeypatch)
+    try:
+        heard = []
+        monkeypatch.setattr(core.chat, "proactive_text", lambda prompt, brain=None: heard.append(prompt) or "画好啦，你看看～")
+        img = tmp_path / "a_成图.png"
+        img.write_bytes(b"\x89PNG fake")
+        core._helper_done("画一只猫", {"ok": True, "summary": "极光旧梦，种子 7", "images": [str(img), str(tmp_path / "没有.png")]})
+        assert heard[0].startswith("[QQ·助手] 助手做完了") and "种子 7" in heard[0] and "1 张图片" in heard[0] and "1 张图片找不到" in heard[0]
+        sent = [b["message"] for a, b in nap.calls if a == "send_private_msg"]
+        assert sent[0][0]["data"]["text"] == "画好啦，你看看～" and sent[1][0]["type"] == "image"
+        heard.clear()
+        core._helper_done("画狗", {"ok": False, "reason": "ComfyUI 没开着", "summary": "", "images": []})
+        assert "没做成" in heard[0] and "ComfyUI 没开着" in heard[0]
+        monkeypatch.setattr(core.chat, "proactive_text", lambda prompt, brain=None: "")   # 她没回上话：程序自己说一句
+        core._helper_done("画狗", {"ok": False, "reason": "超时", "summary": "", "images": []})
+        assert nap.texts()[-1] == "（助手没做成：超时）"
+    finally:
+        core.store.close()
+
+
+def test_busy_task_is_told_to_her(monkeypatch):
+    core, nap = _core(monkeypatch)
+    try:
+        heard = []
+        monkeypatch.setattr(core.chat, "proactive_text", lambda prompt, brain=None: heard.append(prompt) or "助手还在忙，等下哈")
+        core.worker.busy, core.worker.task = True, "画猫"
+        monkeypatch.setattr(core.worker, "available", lambda: "")
+        core._helper_task("画狗")
+        for _ in range(100):
+            if heard and nap.texts():
+                break
+            time.sleep(0.05)
+        assert "还在做上一件事（画猫）" in heard[0] and nap.texts() == ["助手还在忙，等下哈"]
+    finally:
+        core.worker.busy = False
+        core.store.close()
+
+
+# ---- 图生图：主人发的原图另存、标编号，任务里的「图#编号」换成原图路径 ------------------------------------
+def _img(fmt="PNG", size=(64, 48)):
+    import io
+
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", size, (10, 120, 200)).save(out, fmt)
+    return out.getvalue()
+
+
+def test_inbox_keeps_original_and_attaches_path(tmp_path):
+    box = worker.Inbox(tmp_path / "inbox")
+    png = _img()
+    n1 = box.add(png)
+    n2 = box.add(_img("GIF"))
+    assert (n1, n2) == (1, 2) and box.add(b"not an image") is None
+    assert box.path(1).read_bytes() == png                             # 原样，不缩小、不转格式
+    assert box.path(2).suffix == ".png"                                # GIF 取第一帧存 PNG
+    task = box.attach("用 krea-i2i 把图#1 换成 claude，保留姿势；出图2张也行；图#9")
+    assert str(box.path(1)) in task and "图#9：找不到了" in task and "图#2" not in task.split("（程序附上")[1]
+    assert box.attach("出图2张，图 3") == "出图2张，图 3"                # 没有 # 的不算
+
+
+def test_inbox_prunes_old_and_too_many(tmp_path, monkeypatch):
+    box = worker.Inbox(tmp_path / "inbox")
+    monkeypatch.setattr(worker, "INBOX_MAX", 3)
+    for _ in range(5):
+        box.add(_img())
+    assert [box.path(n) is not None for n in range(1, 6)] == [False, False, True, True, True]
+    assert len(list((tmp_path / "inbox").glob("*.png"))) == 3
+    d = json.loads((tmp_path / "inbox" / "index.json").read_text(encoding="utf-8"))
+    d["items"]["3"]["ts"] = time.time() - 8 * 86400                      # 8 天前的
+    (tmp_path / "inbox" / "index.json").write_text(json.dumps(d), encoding="utf-8")
+    box.prune()
+    assert box.path(3) is None and box.path(4) is not None
+
+
+def test_qq_labels_images_only_when_helper_on(tmp_path):
+    png = _img(size=(2000, 1200))
+    s = _settings(qq_full_access=True, qq_receive_images=True)
+    nap = Nap()
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, content=png)
+        return nap.handler(request)
+    got = []
+    s.qq_token_protected = vault.protect("t")
+    b = qq.QQBridge(lambda: s, lambda text, images=None: got.append((text, images)) or "",
+                    client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+    b.pause = lambda secs: None
+    b.self_id = BOT
+    b.inbox = worker.Inbox(tmp_path / "inbox")
+    msg = {"post_type": "message", "message_type": "private", "user_id": int(OWNER), "self_id": int(BOT), "message_id": 1,
+           "message": [{"type": "text", "data": {"text": "换成 claude"}},
+                       {"type": "image", "data": {"url": "https://multimedia.nt.qq.com.cn/download?x=1", "sub_type": 0}}]}
+    b.start()
+    try:
+        b.handle(msg)
+        for _ in range(100):
+            if got:
+                break
+            time.sleep(0.05)
+        text, images = got[0]
+        assert text == "换成 claude\n[图#1]" and len(images) == 1
+        assert b.inbox.path(1).read_bytes() == png                     # 存的是原图；给她看的是缩小的 JPEG
+        s.qq_full_access = False
+        b.handle(dict(msg, message_id=2))
+        for _ in range(100):
+            if len(got) > 1:
+                break
+            time.sleep(0.05)
+        assert got[1][0] == "换成 claude" and b.inbox.path(2) is None   # 助手关着：不存原图、不标编号
+    finally:
+        b.stop()
+
+
+def test_worker_prompt_gets_image_path(tmp_path):
+    _, w, fake = _worker(tmp_path, [("[汇报] 好了\n[完成]", [])])
+    w.inbox = worker.Inbox(tmp_path / "inbox")
+    w.inbox.add(_img())
+    w._cleaned = True
+    assert w.run("用 krea-i2i 把图#1 换成 claude")["ok"]
+    assert str(w.inbox.path(1)) in fake.prompts[0]
+
+
+# ---- /open-agent /close-agent、助手用的模型 ---------------------------------------------------------
+def test_agent_commands_toggle_switch_and_skip_chat():
+    s = _settings(qq_full_access=False)
+    b, nap = _bridge(s)
+    chat_got = []
+    b._add = chat_got.append
+    b.set_helper = lambda on: setattr(s, "qq_full_access", on)
+    msg = lambda text, mid: {"post_type": "message", "message_type": "private", "user_id": int(OWNER), "self_id": int(BOT),
+                             "message_id": mid, "message": [{"type": "text", "data": {"text": text}}]}
+    b.handle(msg("/open-agent", 1))
+    assert s.qq_full_access and nap.texts()[-1] == qq.AGENT_ON_REPLY
+    b.handle(msg("／关闭助手", 2))
+    assert not s.qq_full_access and nap.texts()[-1] == qq.AGENT_OFF_REPLY
+    b.handle(msg("/Open-Agent", 3))
+    assert s.qq_full_access
+    b.handle(msg("/open-agent 顺便画个猫", 4))                          # 后面带了别的话：不是指令，交给聊天
+    assert chat_got and chat_got[-1]["text"] == "/open-agent 顺便画个猫"
+    other = dict(msg("/close-agent", 5), user_id=30003)                 # 别人发的：不认
+    b.handle(other)
+    assert s.qq_full_access
+
+
+def test_helper_model_choice(tmp_path):
+    s = Settings(qq_full_access=True, antigravity_model="gemini-4-hydrogen-low")
+    acp = worker._make_acp(lambda: s, "agy")
+    sent = []
+    acp._request = lambda method, params, timeout, on_event=None: sent.append(params["modelId"]) or {"result": {}}
+    acp.session, acp._available, acp._model_applied = "x", ["gemini-4-neon-low", "gemini-4-hydrogen-low"], "gemini-4-hydrogen-low"
+    acp.apply_model()
+    assert sent == ["gemini-4-neon-low"]                               # 默认 Neon Low
+    acp.apply_model()
+    assert sent == ["gemini-4-neon-low"]                               # 已经是了：不再切
+    s.qq_helper_model = "gemini-9-gone"                                # agy 没有这个：退回聊天用的
+    acp.apply_model()
+    assert sent[-1] == "gemini-4-hydrogen-low"
+
+
+def test_api_helper_model(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from awy.webapi import WebApi
+    core, _ = _core(monkeypatch)
+    core.qq_server = None
+    try:
+        c = TestClient(WebApi(core, "k", 48996).app, base_url="http://127.0.0.1:48996")
+        c.headers.update({"X-AWY-Token": "k"})
+        st = c.post("/api/qq", json={"helperModel": "gemini-4-neon-medium"}).json()
+        assert st["tools"]["helperModel"] == "gemini-4-neon-medium" and core.settings.qq_helper_model == "gemini-4-neon-medium"
+        assert c.post("/api/qq", json={"helperModel": "a b; rm"}).status_code == 400
+        assert Settings().qq_helper_model == "gemini-4-neon-low"
+    finally:
+        core.store.close()

@@ -44,7 +44,7 @@ class Settings:
     organizer: str = "deepseek"  # deepseek | claude_cli | none
     deepseek_api_key_protected: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
-    deepseek_model: str = "deepseek-chat"
+    deepseek_model: str = "deepseek-flash"   # 官方会换名字：「由谁来回答」页可以刷新列表再选（deepseek_api.py）
     deepseek_vision_model: str = "deepseek-flash"   # 消息里带图片时改用这个能看图的模型（2026-12 官方文档）
     organizer_max_steps: int = 60
 
@@ -63,7 +63,7 @@ class Settings:
     update_repo: str = "The-Dark-Iceberg/always-with-you"
 
     # Antigravity 聊天用哪个模型档位。Flash Low 最快；High 会先深度思考，实测一句话要几分钟（2026-11-20）
-    antigravity_model: str = "gemini-3.8-flash-low"
+    antigravity_model: str = "gemini-4-hydrogen-low"   # 选的模型官方下架时先用 agy 默认的，界面会提示重选
 
     # MCP 服务（只监听本机）
     read_port: int = 47821
@@ -85,6 +85,65 @@ class Settings:
     phone_port: int = 47824     # TCP（接收）和 UDP（让手机找到电脑）都用这个端口；手机端写死了 47824
     phone_pc_id: str = ""       # 这台电脑的编号（首次运行随机生成），手机靠它认出配对过的电脑
     phone_devices: list[dict] = field(default_factory=list)   # [{id, name, key（DPAPI 加密）, paired_at}]
+
+    # QQ 私人 Bot（决定 0015）：用户自己的 QQ 小号经 NapCat 接进来，只和主人私聊。默认关着
+    qq_enabled: bool = False
+    qq_listen_port: int = 47825          # NapCat 把事件 POST 到 http://127.0.0.1:这个端口/onebot（只听本机）
+    qq_api_url: str = "http://127.0.0.1:3000"   # NapCat「HTTP 服务器」的地址（只许本机）
+    qq_token_protected: str = ""         # 访问密码（DPAPI 加密）：NapCat 两边都填同一个
+    qq_owner: str = ""                   # 主人的 QQ 号：只回这个号的私聊
+    qq_brain: str = ""                   # QQ 上由谁回答："" = 跟「陪我聊聊」一样；deepseek | antigravity
+    qq_daily_limit: int = 100            # QQ 上每天最多回复多少次（防止额度被刷光）
+    qq_napcat_dir: str = ""              # NapCat 文件夹（有 node.exe 的那个）：填了就由本程序在后台启动 / 关闭 NapCat
+    qq_self_id: str = ""                 # NapCat 上次登录的小号：下次用它快速登录，不用再扫码
+    # QQ 私人 Bot 的回复方式和小工具（qqtools.py），每样都能单独开关
+    qq_self_decide: bool = True          # 让她自己决定回不回、要不要分几条发
+    qq_receive_images: bool = True       # 主人发的图片 / 表情包交给 AI 看
+    qq_poke: bool = False                # 戳一戳（收和发）
+    qq_stickers: bool = False            # 发表情包（从 qq_sticker_dir 里挑）
+    qq_sticker_dir: str = ""
+    qq_send_images: bool = False         # 从 qq_image_dir 里按文件名找图片发
+    qq_image_dir: str = ""
+    # 主动找主人（proactive.py，决定 0016）：每样都能单独开关，默认都关着
+    qq_followups: bool = False           # 她用 [记一下:时间 事] 记下的跟进，到点提醒她
+    qq_morning: bool = False
+    qq_morning_at: str = "08:30"
+    qq_evening: bool = False
+    qq_evening_at: str = "22:30"
+    qq_idle: bool = False                # 很久没聊（白天）就问一句
+    qq_idle_hours: int = 8
+    qq_quiet_from: str = "23:30"         # 免打扰（按设置的时区），可以跨午夜
+    qq_quiet_to: str = "08:00"
+    qq_proactive_max: int = 5            # 每天最多主动找几次（也算进每天回复次数）
+    # QQ 群聊 Bot（groupbot.py，决定 0017）：只管勾选的群，被 @ 或被回复才说话，不接个人记忆
+    qq_group_enabled: bool = False
+    qq_groups: list[str] = field(default_factory=list)   # 勾选的群号
+    qq_group_persona: str = ""           # 群聊人设（空 = 默认的普通群友）
+    qq_group_brain: str = ""             # 群里由谁回答："" = 跟私人 Bot 一样
+    qq_group_daily_limit: int = 50       # 每个群每天最多回几次
+    qq_group_cooldown: int = 20          # 同一个人连着叫她，隔多少秒才再理
+    qq_group_stickers: bool = False      # 群里也发表情包（同一个表情包文件夹）
+    qq_group_digest: bool = True         # 单向门：群里的要点整理进个人记忆
+    qq_group_dir: str = ""               # 群聊记忆放哪（空 = 数据目录里的 groups）；换的时候整个搬过去
+    qq_group_keep_months: int = 3        # 群聊记录留几个月（0 = 一直留）；记忆清单不受影响
+    qq_group_max_facts: int = 40         # 每个群的记忆最多几条（满了整理时删最旧、最不重要的）
+    # 群聊 Bot 的工具（「QQ 工具 → 群聊工具」，每样单独开关，默认关）；表情包 / 发图片用私聊工具里选的同一个文件夹
+    qq_group_receive_images: bool = False   # 叫她的那条消息里的图片交给她看
+    qq_group_poke: bool = False             # 群里戳一戳（她戳叫她的人；有人在群里戳她也算叫她）
+    qq_group_send_images: bool = False      # 群里也能从发图文件夹里发图（群友都看得到）
+    qq_group_commands: bool = True          # 主人在群里的 /close /open /silence /fully close /fully open
+    # QQ 上画图（draw.py，决定 0018）：调用户自己的出图 Skill（只调用、不改），默认关
+    qq_draw: bool = False                   # 私聊里主人能用
+    qq_group_draw: bool = False             # 群里：主人，和主人在这个群授权的人
+    qq_draw_commands: list[str] = field(default_factory=lambda: ["krea2-light", "krea2-aurora", "krea2-turbe"])
+    qq_draw_mp: int = 2                     # 成图多少 MP：1 / 2 / 4（默认 2，省电脑）
+    qq_draw_daily: int = 5                  # 除主人外，每人每天最多画几张
+    qq_draw_users: dict = field(default_factory=dict)   # {群号: [被授权的 QQ 号]}：只能在授权的那个群里用
+    qq_skills_dir: str = ""                 # 出图 Skill 在哪（空 = ~/.claude/skills）
+    # 私聊的「助手」（决定 0020，试验）：聊天的她把要动电脑的事交给一个单独的 Antigravity 会话（worker.py），
+    # 那个会话的工具请求全部放行（能用用户装的技能画图、读写文件、运行命令）。默认关；聊天、群聊的会话不受影响
+    qq_full_access: bool = False
+    qq_helper_model: str = "gemini-4-neon-low"   # 助手用哪个 Antigravity 模型（用户选的：Neon 审美好；Low = 思考强度低）；agy 没有就用聊天的
 
     # 其他
     autostart: bool = False

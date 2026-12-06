@@ -13,8 +13,11 @@
 
 ## 说话人与可信度（每次 add_fact / reinforce_fact / invalidate_fact 都要填 speaker）
 
-待整理的内容有四种来源：电脑活动摘要（source=pc_summary）、手机活动摘要（source=phone_summary，手机上用了哪些 App、步数、心率、睡眠）、
-聊天记录（source=chat，用户和 AI 双方的话）、便条。
+待整理的内容有五种来源：电脑活动摘要（source=pc_summary）、手机活动摘要（source=phone_summary，手机上用了哪些 App、步数、心率、睡眠）、
+聊天记录（source=chat，用户和 AI 双方的话）、QQ 群聊要点（source=group_digest，用户所在 QQ 群里和他有关或他可能想知道的事，
+由群聊 Bot 整理）、便条。
+群聊要点是**别人**在群里说的或发生的事：只记和用户有关的（别人找他、和他有关的安排、他参与的事），speaker 用 `pc`；
+群友说的关于用户的话不等于用户本人说的，不要用 `user`。和用户无关的群聊闲话不记。
 同一句话，**谁说的**决定它有多可信：
 
 | speaker | 什么时候用 | 可信度 |

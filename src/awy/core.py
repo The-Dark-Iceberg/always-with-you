@@ -8,7 +8,9 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+import time
 from dataclasses import asdict
+from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Callable
@@ -16,6 +18,7 @@ from typing import Callable
 from awy import clock, config, i18n, library, paths
 from awy.i18n import t
 from awy.browser import BrowserBridge
+from awy.chat import ChatService, agy_models
 from awy.collect_more import MediaCollector, RecentFilesCollector
 from awy.collect_pc import PcCollector
 from awy.config import Settings
@@ -25,6 +28,13 @@ from awy.memory.store import MemoryStore
 from awy.ops import ReadOps, WriteOps
 from awy.phone import Discovery, PhoneBridge
 from awy.pipeline import Scheduler, skip_pending_chat
+from awy.napcat import NapCatError, NapCatRunner
+from awy import qqtools
+from awy.draw import Drawer
+from awy.groupbot import DIGEST_SOURCE, GroupBot
+from awy.proactive import Proactive
+from awy.qq import QQBridge
+from awy.worker import Worker
 
 log = logging.getLogger(__name__)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -103,6 +113,22 @@ class Core:
         self.phone_discovery: Discovery | None = None
         self._phone_lock = threading.Lock()
         self.read_ops = ReadOps(self.store, self.settings, "chat")
+        # 「陪我聊聊」和 QQ 私人 Bot 共用一个（同一段对话、同一个 Antigravity 进程）
+        self.chat = ChatService(self.read_ops, self.settings)
+        self.qq = QQBridge(lambda: self.settings,
+                           lambda text, images: self.chat.reply_text(text, via="qq", brain_id=self.settings.qq_brain or None,
+                                                                     images=images))
+        # 主动找主人（决定 0016）：程序到点才叫醒 AI；回复按 QQ 的回复方式发
+        self.proactive = Proactive(lambda: self.settings, self._proactive_fire, self._proactive_can_send)
+        self.qq.proactive = self.proactive
+        # QQ 上的回复方式（不回 / 分条 / 表情包分类……）写进系统提示：只有开关或分类变了才变
+        self.chat.extra_guide = lambda: qqtools.guide(self.settings, self.qq.stickers.categories()
+                                                      if self.settings.qq_stickers else [])
+        self.qq_server: ServerThread | None = None   # QQ 事件入口：用户在设置里打开才启动（决定 0015）
+        self._qq_lock = threading.Lock()
+        # 设置里选了 NapCat 文件夹：由本程序在后台启动 / 关闭 NapCat（不弹命令行，程序退出时一起关）
+        self.napcat = NapCatRunner(lambda: self.settings, self.qq.token,
+                                   lambda: self.qq.call("get_login_info", {}, timeout=3), self._on_napcat_login)
         self.read_server = ServerThread(
             asgi_app(build_read_server(self.read_ops), self.settings.read_token),
             self.settings.read_port, "mcp-read")
@@ -111,6 +137,21 @@ class Core:
                                                    chat_allowed=lambda: self.settings.chat_in_memory)), self.settings.write_token),
             self.settings.write_port, "mcp-write")
         self.scheduler = Scheduler(self.store, lambda: self.settings, self.on_message)
+        # 群聊 Bot（决定 0017）：勾选的群交给它；定时整理时先整理各群记忆，要点单向放进个人记忆
+        paths.set_groups_dir(self.settings.qq_group_dir)
+        self.groupbot = GroupBot(lambda: self.settings, self.qq.call, self.qq.stickers)
+        self.qq.group = self.groupbot
+        self.groupbot.fetch_image = self.qq.fetch_image
+        # QQ 上画图（决定 0018）：调用户自己的出图 Skill；提示词由 AI 一次性写好（不带记忆）
+        self.drawer = Drawer(lambda: self.settings, self.qq.call, self._draw_ask)
+        self.drawer.on_group_sent = self.groupbot.note_sent
+        self.qq.draw = self.groupbot.draw = self.drawer
+        # 干活的助手（决定 0020，试验）：她把要动电脑的事交给它，做完由她转告主人
+        self.worker = Worker(lambda: self.settings)
+        self.qq.on_helper_task = self._helper_task
+        self.qq.inbox = self.worker.inbox
+        self.qq.set_helper = lambda on: self.update_settings(qq_full_access=bool(on))
+        self.scheduler.before_organize = self._group_digest
 
     # ---- 生命周期 --------------------------------------------------------------
     @property
@@ -121,6 +162,7 @@ class Core:
         self.read_server.start()
         self.write_server.start()
         self._embed_missing()
+        threading.Thread(target=self._agy_cleanup_loop, name="agy-cleanup", daemon=True).start()
         if self.terms_accepted:
             self._start_recording()
         else:
@@ -138,6 +180,8 @@ class Core:
         self.scheduler.start()
         if self.settings.phone_enabled:
             self._start_phone()
+        if self.settings.qq_enabled:
+            self._start_qq()
 
     # ---- 手机接收入口（决定 0014）--------------------------------------------------
     def _start_phone(self) -> None:
@@ -177,6 +221,218 @@ class Core:
                 "port": self.settings.phone_port, "addresses": lan_addresses(),
                 "devices": self.phone.devices(), "pairing": self.phone.pairing_info()}
 
+    # ---- QQ 私人 Bot（决定 0015）--------------------------------------------------------
+    def _start_qq(self) -> None:
+        with self._qq_lock:
+            if self.qq_server is not None:
+                return
+            self.qq_server = ServerThread(self.qq.app, self.settings.qq_listen_port, "qq-bridge")   # 只听本机
+            self.qq_server.start()
+            self.qq.start()
+            self.proactive.start()
+            self.groupbot.start()
+            log.info("QQ 事件入口已打开（端口 %d）", self.settings.qq_listen_port)
+        if self.settings.qq_napcat_dir:
+            try:
+                self.napcat.start()
+            except NapCatError as e:
+                self.napcat.last_error = str(e)
+
+    def _stop_qq(self) -> None:
+        with self._qq_lock:
+            server, self.qq_server = self.qq_server, None
+        self.napcat.stop()
+        self.proactive.stop()
+        self.groupbot.stop()
+        self.qq.stop()
+        if server:
+            server.stop()
+
+    def set_qq_enabled(self, enabled: bool) -> None:
+        self.update_settings(qq_enabled=bool(enabled))
+        if enabled and self.terms_accepted and not self._stopped:
+            self._start_qq()
+        elif not enabled:
+            self._stop_qq()
+
+    def qq_status(self) -> dict:
+        s, srv = self.settings, self.qq_server
+        return {"enabled": s.qq_enabled, "running": bool(srv and srv.running), "error": srv.error if srv else None,
+                "owner": s.qq_owner, "apiUrl": s.qq_api_url, "listenPort": s.qq_listen_port, "brain": s.qq_brain,
+                "dailyLimit": s.qq_daily_limit, "hasToken": bool(s.qq_token_protected), **self.qq.status(),
+                "tools": {"selfDecide": s.qq_self_decide, "receiveImages": s.qq_receive_images, "poke": s.qq_poke,
+                          "stickers": s.qq_stickers, "stickerDir": s.qq_sticker_dir,
+                          "sendImages": s.qq_send_images, "imageDir": s.qq_image_dir,
+                          "followups": s.qq_followups, "morning": s.qq_morning, "morningAt": s.qq_morning_at,
+                          "evening": s.qq_evening, "eveningAt": s.qq_evening_at, "idle": s.qq_idle, "idleHours": s.qq_idle_hours,
+                          "quietFrom": s.qq_quiet_from, "quietTo": s.qq_quiet_to, "proactiveMax": s.qq_proactive_max,
+                          "fullAccess": s.qq_full_access, "helper": self.worker.status(), "helperWhy": self.worker.available(),
+                          "helperModel": s.qq_helper_model, "agyModels": [{"id": m["modelId"], "name": m.get("name") or m["modelId"]}
+                                                                       for m in agy_models()]},
+                "napcat": self.napcat.status(), "proactive": self.proactive.status(),
+                "group": {"enabled": s.qq_group_enabled, "persona": s.qq_group_persona, "brain": s.qq_group_brain,
+                          "dailyLimit": s.qq_group_daily_limit, "cooldown": s.qq_group_cooldown,
+                          "stickers": s.qq_group_stickers, "digest": s.qq_group_digest, "groups": list(s.qq_groups),
+                          "dir": str(paths.groups_dir()), "customDir": bool(s.qq_group_dir),
+                          "keepMonths": s.qq_group_keep_months, "maxFacts": s.qq_group_max_facts,
+                          "receiveImages": s.qq_group_receive_images, "poke": s.qq_group_poke,
+                          "sendImages": s.qq_group_send_images, "commands": s.qq_group_commands,
+                          "lastError": self.groupbot.last_error},
+                "draw": self.drawer.status()}
+
+    def _draw_ask(self, where: str, prompt: str) -> str:
+        s = self.settings
+        which = (s.qq_brain or s.chat_brain) if where == "private" else (s.qq_group_brain or s.qq_brain or s.chat_brain)
+        return self.groupbot.ask_once(prompt, which)
+
+    def _on_napcat_login(self, uid: str) -> None:
+        if uid != self.settings.qq_self_id:
+            self.update_settings(qq_self_id=uid)   # 下次快速登录用
+
+    def organize_group(self, gid: str) -> None:
+        """群聊 Bot 页「现在整理」：只整理这一个群；要点照样单向放进个人记忆（下次整理个人记忆时处理）。"""
+        now = clock.now()
+        digest = self.groupbot.organize(gid, now)
+        if digest and self.settings.qq_group_digest:
+            from awy import groupbot
+            name = groupbot.load_memory(gid).get("name") or gid
+            start = self.store.latest_episode_end(DIGEST_SOURCE) or (now - timedelta(days=1)).isoformat(timespec="seconds")
+            self.store.add_episode(DIGEST_SOURCE, f"## QQ 群「{name}」({gid})\n{digest}", start, now.isoformat(timespec="seconds"))
+
+    def _group_digest(self, now: datetime) -> None:
+        """单向门：各群整理完，「主人可能想知道的要点」存成个人记忆的一份待整理材料。群聊 Bot 读不到个人记忆。"""
+        text = self.groupbot.organize_all(now)
+        if not text:
+            return
+        start = self.store.latest_episode_end(DIGEST_SOURCE) or (now - timedelta(days=1)).isoformat(timespec="seconds")
+        self.store.add_episode(DIGEST_SOURCE, text, start, now.isoformat(timespec="seconds"))
+
+    def _proactive_can_send(self) -> bool:
+        """QQ 在跑、NapCat 登录着、她没在忙着回别的消息。"""
+        if self.qq_server is None or self.qq.busy or self.qq._pending:
+            return False
+        if self.settings.qq_napcat_dir:
+            return self.napcat.phase() in ("online", "external")
+        return bool(self.qq.self_id)
+
+    def _proactive_fire(self, prompt: str) -> bool:
+        s = self.settings
+        if self.qq.usage.take(max(0, int(s.qq_daily_limit))) != "ok":   # 也算进每天回复次数
+            return False
+        self.qq.busy = True
+        try:
+            answer = self.chat.proactive_text(prompt, s.qq_brain or None)
+            return bool(answer) and self.qq.deliver(answer, force_decide=True)
+        finally:
+            self.qq.busy = False
+
+    # ---- 干活的助手（决定 0020）------------------------------------------------------------
+    def _helper_task(self, task: str) -> None:
+        """她写了 [交给助手:…]：交给助手；接不了（正忙、没开）也告诉她，由她跟主人说。"""
+        verdict = self.worker.submit(task, self._helper_done)
+        if verdict == "ok":
+            return
+        if verdict == "busy":
+            prompt = (f"[QQ·助手] 助手还在做上一件事（{self.worker.task[:80]}），你刚交的这件没接：{task[:150]}。"
+                      "跟主人说一声，等上一件做完再交。")
+        else:
+            prompt = f"[QQ·助手] 你刚交的事助手没接：{verdict}。跟主人说一声。"
+        threading.Thread(target=self._helper_feedback, args=(prompt, [], f"（助手没接这件事：{'正在忙上一件' if verdict == 'busy' else verdict}）"),
+                         name="helper-feedback", daemon=True).start()
+
+    def _helper_done(self, task: str, result: dict) -> None:
+        """助手做完（或没做成）：图片程序直接发，结果转告她，由她用平常的语气跟主人说。"""
+        images = [f for f in (qqtools.local_image(p) for p in result.get("images") or []) if f]
+        missing = len(result.get("images") or []) - len(images)
+        report = result.get("summary") or "（没写汇报）"
+        if result.get("ok"):
+            prompt = f"[QQ·助手] 助手做完了你交的事：{task[:200]}\n助手的汇报：{report}\n"
+            if images:
+                prompt += f"{len(images)} 张图片程序会在你这条话后面直接发给主人，你不用再发。"
+            if missing:
+                prompt += f"另外有 {missing} 张图片找不到或太大，没发出去。"
+            prompt += "用平常聊天的语气简短告诉主人；要改的话等主人说。"
+            fallback = "（助手做完了）"
+        else:
+            prompt = (f"[QQ·助手] 助手没做成你交的事：{task[:200]}\n原因：{result.get('reason') or '没说'}\n"
+                      f"助手的汇报：{report}\n跟主人说一下怎么回事；需要的话问主人要不要换个说法再试。")
+            fallback = f"（助手没做成：{result.get('reason') or '没说原因'}）"
+        self._helper_feedback(prompt, images, fallback)
+
+    def _helper_feedback(self, prompt: str, images: list, fallback: str) -> None:
+        """等她没在忙着回主人（最多 10 分钟），让她看着结果说一句；她没回上话就发 fallback。然后发图。"""
+        for _ in range(600):
+            if self._stopped or not (self.qq.busy or self.qq._pending):
+                break
+            time.sleep(1)
+        s = self.settings
+        if self._stopped or self.qq_server is None or not s.qq_owner:
+            return
+        self.qq.busy = True
+        try:
+            answer = self.chat.proactive_text(prompt, s.qq_brain or None)
+            if answer:
+                self.qq.deliver(answer)
+            else:
+                self.qq.send_private(s.qq_owner, fallback)
+            for f in images:
+                try:
+                    self.qq.send_segments(s.qq_owner, [qqtools.image_segment(f)])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("助手画的图没发出去：%s", e)
+                    self.qq.send_private(s.qq_owner, "（有张图没发出去）")
+        finally:
+            self.qq.busy = False
+
+    def organize_stickers(self) -> None:
+        """「让她看图整理」：在后台给没整理过的表情包起名、分类（用 QQ 上回答的那个 AI）。"""
+        book = self.qq.stickers
+        if book.progress.get("running"):
+            return
+        brain = self.settings.qq_brain or None
+
+        def describe(jpegs: list[bytes], cats: list[str]) -> list[dict]:
+            return qqtools.parse_describe(self.chat.describe_images(qqtools.describe_prompt(len(jpegs), cats), jpegs, brain))
+        book.progress = {"running": True, "done": 0, "total": 0, "error": ""}
+        threading.Thread(target=book.organize, args=(describe,), name="sticker-organize", daemon=True).start()
+
+    def napcat_start(self) -> None:
+        if not self.settings.qq_enabled or self.qq_server is None:
+            raise NapCatError(t("先打开 QQ 私人 Bot"))
+        self.napcat.start()
+
+    def napcat_restart(self) -> None:
+        """访问密码、地址换了：NapCat 只在启动时读配置，在跑的话重启一下。"""
+        if self.napcat.running:
+            self.napcat.stop()
+            self.napcat.start()
+
+    def _agy_cleanup_loop(self) -> None:
+        """启动时和之后每天一次：删掉本程序建的、30 天没动过的 agy 旧会话（私聊和群聊两个目录，不碰用户自己的）；
+        顺便删掉自动更新下载过、已经装上的旧安装包。"""
+        from awy.chat import cleanup_agy_sessions
+        from awy.updater import clean_old_installers
+        while not self._stopped:
+            for name in ("antigravity", "antigravity-group", "antigravity-worker"):
+                try:
+                    cleanup_agy_sessions(paths.agent_workdir(name))
+                except Exception as e:  # noqa: BLE001  清理失败不影响别的
+                    log.warning("清理 agy 旧会话出错：%s", e)
+            try:
+                self.worker.inbox.prune()   # 主人发给助手用的原图：7 天前的删掉
+            except Exception as e:  # noqa: BLE001
+                log.warning("清理旧图出错：%s", e)
+            try:
+                gone = clean_old_installers()
+                if gone:
+                    log.info("删掉了用不上的旧安装包：%s", "、".join(gone))
+            except Exception as e:  # noqa: BLE001
+                log.warning("清理旧安装包出错：%s", e)
+            for _ in range(24 * 60):
+                if self._stopped:
+                    return
+                time.sleep(60)
+
     def accept_terms(self) -> None:
         self.update_settings(accepted_terms=config.TERMS_VERSION)
         if not self._stopped:
@@ -193,6 +449,8 @@ class Core:
         self.collector.stop()
         self.browser_server.stop()
         self._stop_phone()
+        self._stop_qq()
+        self.worker.close()
         for c in self.extra_collectors:
             c.stop()
         self.read_server.stop()

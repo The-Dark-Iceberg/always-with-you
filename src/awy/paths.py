@@ -133,6 +133,27 @@ def chats_dir() -> Path:
     return _sub("chats")
 
 
+_groups_override: Path | None = None
+
+
+def set_groups_dir(folder: str) -> None:
+    """用户在「群聊 Bot」页给群聊记忆换了文件夹（Core 按设置 qq_group_dir 调）。空 = 放在数据目录里。"""
+    global _groups_override
+    _groups_override = Path(folder) if folder else None
+
+
+def default_groups_dir() -> Path:
+    return _sub("groups")
+
+
+def groups_dir() -> Path:
+    """群聊 Bot 每个群一份：groups/<群号>/memory.json + log/<日期>.jsonl（决定 0017）。用户可以换到别的文件夹。"""
+    if _groups_override is not None:
+        _groups_override.mkdir(parents=True, exist_ok=True)
+        return _groups_override
+    return _sub("groups")
+
+
 def chat_images_dir() -> Path:
     """聊天里发的图片：chat-images/YYYY-MM-DD/<编号>.jpg（见 chat.py）。"""
     return _sub("chat-images")

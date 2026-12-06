@@ -159,6 +159,7 @@ class Scheduler:
         self._pruned_day = None   # 原始记录每天清理一次，和整理无关（整理时间清空了也照样清理）
         self.last_message = t("还没有整理过")
         self._thread = threading.Thread(target=self._run, name="scheduler", daemon=True)
+        self.before_organize: Callable[[datetime], None] | None = None   # 群聊 Bot：先整理各群记忆，要点放进来（决定 0017）
 
     def start(self) -> None:
         self._thread.start()
@@ -188,6 +189,11 @@ class Scheduler:
                 make_phone_episode(self.store, now)
             except Exception:   # 手机这部分出问题也不耽误别的
                 log.exception("整理手机数据出错，这次跳过手机")
+            if self.before_organize is not None:
+                try:
+                    self.before_organize(now)
+                except Exception:   # 群聊这部分出问题不耽误个人记忆的整理
+                    log.exception("整理群聊出错，这次跳过群聊")
             if not s.chat_in_memory:
                 skip_pending_chat(self.store)   # 生成聊天的同时用户关掉了开关：刚生成的那份也不交出去
             res = organize(self.store, s, final_of_day=final_of_day)

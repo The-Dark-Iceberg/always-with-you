@@ -101,7 +101,37 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .brand-name { font-size: 1.35rem; line-height: 1.2; }
 .brand-sub { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
 
-.nav { display: flex; flex-direction: column; gap: 6px; }
+.nav { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin; margin-bottom: 12px; }   /* 菜单多了放不下时，中间这列自己往下滑；底下的状态和语言不动 */
+.draw-cmds { display: grid; gap: 8px; }
+/* QQ 指令页：一张卡片一类，指令排成表 */
+.cmd-owner, .cmd-warn { margin: 0 0 12px; }
+.cmd-warn { color: var(--warm); }
+.cmd-card { margin-bottom: 16px; }
+.cmd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 6px; }
+.cmd-head h2 { margin: 0 0 2px; }
+.cmd-head .small { margin: 0; }
+.cmd-side { padding-top: 4px; }
+.cmd-list { display: grid; margin: 8px 0 4px; }
+.cmd-row { display: grid; grid-template-columns: minmax(150px, max-content) 1fr auto; gap: 6px 18px; align-items: center;
+  padding: 8px 2px; border-bottom: 1px dashed var(--hatch-strong); }
+.cmd-row:last-child { border-bottom: 0; }
+.cmd { font-family: var(--mono); font-size: 14px; color: var(--ink); white-space: nowrap; }
+.cmd-arg { font-family: var(--font); font-size: 13px; color: var(--ink-3); margin-left: 4px; }
+.cmd-desc { font-size: 14px; color: var(--ink-2); line-height: 1.5; }
+.cmd-sw .switch { margin: 0; }
+.cmd-note { margin: 6px 0 0; color: var(--ink-3); }
+.cmd-pill { display: inline-block; font-size: 13px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--hatch-strong); color: var(--ink-3); }
+.cmd-pill.on { color: var(--ok); border-color: var(--ok); }
+.cmd-set { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 24px; margin: 14px 0 4px; }
+.cmd-set label.small { display: block; margin-bottom: 4px; }
+.cmd-more { margin-top: 10px; }
+.cmd-more .small { margin: 6px 0; }
+@media (max-width: 640px) { .cmd-row { grid-template-columns: 1fr auto; } .cmd-row .cmd-desc { grid-column: 1 / -1; grid-row: 2; } }
+.stk-box { margin-top: 6px; }
+.stk-box > summary { cursor: pointer; font-size: 14px; color: var(--ink-2); padding: 4px 0; }
+.stk-box > summary:hover { color: var(--ink); }
+.stk-box[open] > summary { margin-bottom: 8px; }
 .nav a {
   position: relative;
   display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 6px;
@@ -260,6 +290,31 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: repeating-linear-gradient(-45deg, var(--hatch) 0 1px, transparent 1px 7px);
 }
 .msg .who { font-size: 12.5px; color: var(--ink-3); margin-bottom: 2px; }
+.msg .who .via { font-size: 11px; padding: 0 5px; margin-left: 4px; border: 1px solid var(--hatch-strong); border-radius: 3px; }
+.qq-steps { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
+.qq-nc-row { flex-wrap: wrap; }
+.qq-h3 { margin: 22px 0 4px; font-size: 1.05rem; }
+.stk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; margin-top: 8px; }
+.stk { display: grid; gap: 4px; }
+.stk img { width: 100%; aspect-ratio: 1; object-fit: contain; background: rgba(0,0,0,.04); border-radius: 6px; }
+.stk .input { padding: 3px 6px; font-size: 13px; }
+.napcat-frame { width: 100%; height: calc(100vh - 170px); min-height: 420px; border: 1.5px solid var(--ink); border-radius: 8px; background: #fff; }
+.small.muted { color: var(--ink-3); font-style: italic; margin: 0; }
+/* 左边「QQ 连接」：点开后下面三个子页 */
+.nav-group { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 0; background: none; border-radius: 6px;
+  color: var(--ink-2); cursor: pointer; font: inherit; text-align: left; width: 100%; }
+.nav-group .ico { font-size: 22px; }
+.nav-group:hover, .nav-group.on { color: var(--ink); }
+.nav-group .caret { margin-left: auto; font-size: 12px; }
+.nav-sub { display: flex; flex-direction: column; gap: 2px; padding-left: 20px; }
+.nav-sub a { padding: 6px 12px; }
+.nav-sub a .ico { font-size: 18px; }
+.shell.collapsed .nav-group { justify-content: center; padding: 10px; }
+.shell.collapsed .nav-sub { padding-left: 0; }
+.qq-nc-row .btn { flex: none; white-space: nowrap; }
+.qq-qr { margin: 6px 0 10px; }
+.qq-qr img { width: 180px; height: 180px; image-rendering: pixelated; background: #fff; padding: 8px; border: 1.5px solid var(--ink); border-radius: 6px; }
+.qq-log { max-height: 180px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-all; background: rgba(0,0,0,.04); padding: 8px; border-radius: 6px; margin: 4px 0 0; }
 .msg .tool { font-size: 13px; color: var(--accent); display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .head-tools { display: flex; align-items: center; gap: 12px; position: relative; }
 .head-tools a { color: var(--accent); }
@@ -385,6 +440,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tool-card .state { margin-left: auto; font-size: 13.5px; display: flex; align-items: center; gap: 6px; color: var(--ink-2); }
 .tool-card .where { font-size: 13px; color: var(--ink-3); word-break: break-all; }
 .tool-card .actions { display: flex; gap: 6px; margin-top: 4px; }
+.brain-models { display: grid; gap: 8px; justify-items: start; margin-top: 2px; }
+.brain-models .model-pick { justify-self: stretch; }
+.warn-text { color: var(--warm); margin: 0; }
 .model-pick { display: grid; gap: 4px; margin-top: 2px; }
 .model-pick select.input { width: 100%; background: transparent; color: var(--ink); border: 0; font: inherit; padding: 6px 8px; }
 .model-pick option { background: var(--paper); color: var(--ink); }
@@ -545,3 +603,10 @@ html:has(.tray-body), .tray-body { height: 100%; overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .btn.save-btn.dirty, .g-arrow .ico { animation: none; }
 }
+
+a.btn { text-decoration: none; }
+.qq-todos { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }
+.qq-todos .btn { padding: 2px 8px; font-size: 12px; }
+.grp { padding: 10px 0; border-top: 1px dashed var(--hatch-strong); display: grid; gap: 6px; }
+.grp-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.grp-mem:empty { display: none; }

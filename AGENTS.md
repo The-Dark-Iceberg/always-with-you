@@ -12,7 +12,8 @@
 
 ## 开工前必读（按顺序）
 
-1. `docs/HANDOFF.md` —— 上一位做到哪了、下一步做什么。**最重要。**
+1. `docs/HANDOFF.md` —— 上一位做到哪了、下一步做什么。**最重要。** 最上面「现阶段总览」一节说了现在的状态
+   （包括哪些还没提交、哪些没在真 QQ 上试过、用户的规矩和踩过的坑）。
 2. `docs/VISION.md` —— 要做什么、明确不做什么。
 3. `docs/ARCHITECTURE.md` —— 模块怎么分工、数据怎么流动。
 4. 要改记忆相关代码时：`docs/MEMORY_ALGORITHMS.md`、`docs/DATA_FORMAT.md`。
@@ -35,7 +36,7 @@
 
 ```bash
 uv sync                          # 安装依赖（第一次或依赖变化后）
-uv run pytest -q                 # 跑全部测试（约 3 秒，不碰真实数据）
+uv run pytest -q                 # 跑全部测试（约 30 秒，不碰真实数据）
 uv run python -m awy             # 启动桌面程序（会使用真实数据目录！）
 uv run python -m awy serve-ui    # 不开窗口，只起后台 + 界面接口，打印带钥匙的地址，用浏览器调试
 uv run python -m http.server 8765 --bind 127.0.0.1 --directory ui   # 只看界面（假数据）
@@ -68,6 +69,14 @@ src/awy/
   ops.py           所有记忆工具的唯一实现（ReadOps / WriteOps）及给 DeepSeek 的工具说明
   mcp_servers.py   两个 MCP 服务 + 钥匙校验
   phone.py         手机端 AwyRead 的接收入口：找电脑、配对、解密上传（唯一听局域网的，默认关着，决定 0014）
+  qq.py            QQ 私人 Bot：NapCat（OneBot 11 HTTP）只在本机收发，只认主人（默认关着，决定 0015）
+  qqtools.py       QQ 的回复方式和小工具：[不回] [分条] 表情包（分类 + 本机挑图）、发图、戳一戳、写进提示的说明
+  groupbot.py      QQ 群聊 Bot：勾选的群、被 @ / 回复才说话、每群一份记忆、要点单向交给个人记忆（决定 0017）
+  proactive.py     QQ 私人 Bot 主动找主人：本机判断到点（跟进 / 问候 / 久未聊天），到点才叫醒 AI（决定 0016）
+  draw.py          QQ 斜杠画图指令：调用户电脑上的出图 Skill（只调用不改）、一次一张、按群授权（决定 0018）
+  worker.py        私聊的「助手」（子代理）：单独的 Antigravity 会话替她画图 / 图生图 / 找文件，主人发的原图编号（决定 0020，试验）
+  napcat.py        在后台启停 NapCat（不弹窗口、作业对象跟着本程序退出）、自动写它的网络配置、登录状态和二维码
+  deepseek_api.py  DeepSeek 模型列表、关深度思考、带回思考内容（聊天和整理共用）
   memory/
     store.py       SQLite 记忆库（唯一写 SQL 的地方）
     rank.py        检索打分（RRF、衰减、MMR……）

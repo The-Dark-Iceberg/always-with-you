@@ -18,6 +18,15 @@ Write-Host "== PyInstaller 打包"
 uv run pyinstaller --noconfirm --clean --distpath dist --workpath build packaging\awy.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller 失败" }
 
+# Windows 安全中心的机器学习偶尔会把打包出来的程序误判成木马（2026-12-05 遇到 Trojan:Win32/Bearfoos.B!ml，
+# 起因是代码注释里的几句话，改了措辞就好了）。打完先扫一遍：报了就停下，不把会被隔离的安装包交出去。
+$mpcmd = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+if (Test-Path $mpcmd) {
+  Write-Host "== Windows 安全中心扫描"
+  & $mpcmd -Scan -ScanType 3 -File "$root\dist\AlwaysWithYou" -DisableRemediation | Select-Object -Last 8
+  if ($LASTEXITCODE -eq 2) { throw "Windows 安全中心报了威胁（多半是误判），先别发这个版本：看上面的名字，找出最近改动里哪段代码 / 注释引起的" }
+}
+
 $iscc = @(
   "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",

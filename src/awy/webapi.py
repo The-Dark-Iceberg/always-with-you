@@ -14,6 +14,7 @@ import binascii
 import hmac
 import json
 import re
+import secrets
 import threading
 from datetime import datetime, time as dtime
 from pathlib import Path
@@ -28,6 +29,11 @@ from starlette.staticfiles import StaticFiles
 
 from awy import __version__, clock, config, export, i18n, library, paths, rawlog, summarize, updater, vault
 from awy import chat as _chat
+from awy import deepseek_api as _deepseek_api
+from awy import napcat as _napcat
+from awy import draw as _draw
+from awy import qq as _qq
+from awy import qqtools as _qqtools
 from awy.chat import ChatService, detect_brains, load_page
 from awy.i18n import t
 from awy.memory import rank
@@ -65,7 +71,7 @@ PREF_CHOICES = {
 PREF_PERCENT = {"glassveil"}            # 玻璃浓淡 0~100
 SETTING_KEYS = {"organizer", "organize_times", "blocked_apps", "blocked_keywords", "raw_retention_days",
                 "autostart", "chat_brain", "collect_enabled", "language", "antigravity_model",
-                "timezone", "chat_in_memory", "chat_brain"}
+                "timezone", "chat_in_memory", "chat_brain", "deepseek_model"}
 
 
 def _fmt_min(sec: float) -> str:
@@ -78,7 +84,7 @@ class WebApi:
         self.core = core
         self.token = token
         self.port = port
-        self.chat = ChatService(core.read_ops, core.settings)
+        self.chat: ChatService = core.chat   # 和 QQ 私人 Bot 共用（同一段对话、同一个 Antigravity 进程）
         self.on_show: Any = None  # 第二个实例启动时调用，让窗口出现
         self.on_quit: Any = None  # 开始安装更新后、或托盘菜单点「退出」时调用，让程序退出（桌面版才有）
         self.on_menu_hide: Any = None  # 托盘菜单点完某一项后收起（桌面版才有）
@@ -97,6 +103,7 @@ class WebApi:
             Route("/api/log/{aid:int}/undo", self.undo, methods=["POST"]),
             Route("/api/settings", self.settings, methods=["GET", "POST"]),
             Route("/api/brains", self.brains),
+            Route("/api/brains/{brain}/models", self.refresh_models, methods=["POST"]),
             Route("/api/timezones", self.timezones),
             Route("/api/install/{brain}", self.install, methods=["POST"]),
             Route("/api/organize", self.organize, methods=["POST"]),
@@ -117,6 +124,28 @@ class WebApi:
             Route("/api/phone/enable", self.phone_enable, methods=["POST"]),
             Route("/api/phone/pair", self.phone_pair, methods=["POST", "DELETE"]),
             Route("/api/phone/unpair", self.phone_unpair, methods=["POST"]),
+            Route("/api/qq", self.qq_get_set, methods=["GET", "POST"]),
+            Route("/api/qq/enable", self.qq_enable, methods=["POST"]),
+            Route("/api/qq/token", self.qq_token, methods=["POST"]),
+            Route("/api/qq/test", self.qq_test, methods=["POST"]),
+            Route("/api/qq/napcat/pick", self.napcat_pick, methods=["POST"]),
+            Route("/api/qq/napcat/webui-url", self.napcat_webui_url),
+            Route("/api/qq/folder/{kind:str}", self.qq_folder, methods=["POST"]),
+            Route("/api/qq/todos/delete", self.qq_todo_delete, methods=["POST"]),
+            Route("/api/qq/groups", self.qq_groups),
+            Route("/api/qq/groups/toggle", self.qq_group_toggle, methods=["POST"]),
+            Route("/api/qq/draw/users", self.qq_draw_users, methods=["POST"]),
+            Route("/api/qq/draw/skills", self.qq_draw_skills, methods=["POST"]),
+            Route("/api/qq/groups/folder", self.qq_group_folder, methods=["POST"]),
+            Route("/api/qq/groups/export", self.qq_group_export, methods=["POST"]),
+            Route("/api/qq/groups/{gid:str}/memory", self.qq_group_memory),
+            Route("/api/qq/groups/{gid:str}/{action:str}", self.qq_group_action, methods=["POST"]),
+            Route("/api/qq/stickers", self.qq_stickers),
+            Route("/api/qq/stickers/organize", self.qq_stickers_organize, methods=["POST"]),
+            Route("/api/qq/stickers/edit", self.qq_stickers_edit, methods=["POST"]),
+            Route("/api/qq/stickers/img/{file:str}", self.qq_sticker_img),
+            Route("/api/qq/napcat/{action:str}", self.napcat_action, methods=["POST"]),
+            Route("/api/qq/napcat/qr.png", self.napcat_qr),
             Route("/api/menu/hide", self.menu_hide, methods=["POST"]),
             Route("/api/terms/accept", self.terms_accept, methods=["POST"]),
             Route("/api/onboarded", self.onboarded, methods=["POST"]),
@@ -243,6 +272,8 @@ class WebApi:
                 return JSONResponse({"error": t("这个 AI 暂时还不能用来聊天")}, status_code=400)
             if "antigravity_model" in changes and not re.fullmatch(r"[A-Za-z0-9._\-]{1,64}", str(changes["antigravity_model"])):
                 return JSONResponse({"error": t("不认识这个模型")}, status_code=400)
+            if "deepseek_model" in changes and not _deepseek_api.MODEL_ID_RE.fullmatch(str(changes["deepseek_model"])):
+                return JSONResponse({"error": t("不认识这个模型")}, status_code=400)
             if "timezone" in changes and not clock.is_valid(str(changes["timezone"])):
                 return JSONResponse({"error": t("不认识这个地区")}, status_code=400)
             if "language" in changes and changes["language"] not in ("", *i18n.LANGS):
@@ -287,6 +318,15 @@ class WebApi:
         for b in out:
             b["images"] = images.get(b["id"])   # 能不能看图：True / False / None（还不知道）
         return JSONResponse(out)
+
+    async def refresh_models(self, request: Request) -> Response:
+        """「刷新模型列表」：DeepSeek 问 /models；Antigravity 开个新会话让它报告。几秒钟，放到线程里做。"""
+        brain = request.path_params["brain"]
+        try:
+            models = await run_in_threadpool(self.chat.refresh_models, brain)
+        except RuntimeError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"models": models})
 
     async def install(self, request: Request) -> Response:
         """一键安装：只认程序里写死的几个名字，命令也是写死的。"""
@@ -534,6 +574,339 @@ class WebApi:
         if not self.core.phone.remove_device(str(body.get("id", ""))):
             return JSONResponse({"error": t("没有这台手机")}, status_code=404)
         return JSONResponse(await run_in_threadpool(self.core.phone_status))
+
+    # ---- QQ 私人 Bot（决定 0015）----
+    async def qq_get_set(self, request: Request) -> Response:
+        """GET：设置和状态；POST：改设置（主人 QQ 号、NapCat 地址、由谁回答、每天上限）。"""
+        if request.method == "POST":
+            body = await request.json()
+            changes: dict[str, Any] = {}
+            if "owner" in body:
+                owner = str(body["owner"]).strip()
+                if owner and not _qq.is_qq_id(owner):
+                    return JSONResponse({"error": t("QQ 号格式不对")}, status_code=400)
+                changes["qq_owner"] = owner
+            if "apiUrl" in body:
+                url = str(body["apiUrl"]).strip()
+                if not _qq.is_local_url(url):
+                    return JSONResponse({"error": t("NapCat 地址只能是本机（127.0.0.1）")}, status_code=400)
+                changes["qq_api_url"] = url
+            if "brain" in body:
+                if body["brain"] not in ("", "deepseek", "antigravity"):
+                    return JSONResponse({"error": t("这个 AI 暂时还不能用来聊天")}, status_code=400)
+                changes["qq_brain"] = body["brain"]
+            for key, name in (("selfDecide", "qq_self_decide"), ("receiveImages", "qq_receive_images"), ("poke", "qq_poke"),
+                              ("stickers", "qq_stickers"), ("sendImages", "qq_send_images"), ("followups", "qq_followups"),
+                              ("morning", "qq_morning"), ("evening", "qq_evening"), ("idle", "qq_idle"),
+                              ("groupEnabled", "qq_group_enabled"), ("groupStickers", "qq_group_stickers"),
+                              ("groupDigest", "qq_group_digest"), ("groupReceiveImages", "qq_group_receive_images"),
+                              ("groupPoke", "qq_group_poke"), ("groupSendImages", "qq_group_send_images"),
+                              ("groupCommands", "qq_group_commands"), ("draw", "qq_draw"), ("groupDraw", "qq_group_draw"),
+                              ("fullAccess", "qq_full_access")):
+                if key in body:
+                    changes[name] = bool(body[key])
+            from awy.proactive import parse_hhmm
+            if "helperModel" in body:
+                v = str(body["helperModel"]).strip()
+                if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", v):
+                    return JSONResponse({"error": t("这个模型名不对")}, status_code=400)
+                changes["qq_helper_model"] = v
+            for key, name in (("morningAt", "qq_morning_at"), ("eveningAt", "qq_evening_at"),
+                              ("quietFrom", "qq_quiet_from"), ("quietTo", "qq_quiet_to")):
+                if key in body:
+                    v = str(body[key]).strip()
+                    if v and not parse_hhmm(v):
+                        return JSONResponse({"error": t("时间要写成 08:30 这样")}, status_code=400)
+                    changes[name] = v
+            if "groupPersona" in body:
+                changes["qq_group_persona"] = str(body["groupPersona"]).strip()[:2000]
+            if "groupBrain" in body:
+                if body["groupBrain"] not in ("", "deepseek", "antigravity"):
+                    return JSONResponse({"error": t("这个 AI 暂时还不能用来聊天")}, status_code=400)
+                changes["qq_group_brain"] = body["groupBrain"]
+            for key, name, lo, hi in (("idleHours", "qq_idle_hours", 1, 72), ("proactiveMax", "qq_proactive_max", 0, 20),
+                                      ("groupDailyLimit", "qq_group_daily_limit", 0, 1000), ("groupCooldown", "qq_group_cooldown", 0, 3600),
+                                      ("groupKeepMonths", "qq_group_keep_months", 0, 60), ("groupMaxFacts", "qq_group_max_facts", 10, 200),
+                                      ("drawDaily", "qq_draw_daily", 0, 100)):
+                if key in body:
+                    n = body[key]
+                    if isinstance(n, bool) or not isinstance(n, int) or not lo <= n <= hi:
+                        return JSONResponse({"error": t("{name} 要在 {lo} 到 {hi} 之间", name=key, lo=lo, hi=hi)}, status_code=400)
+                    changes[name] = n
+            if "drawMp" in body:
+                if body["drawMp"] not in _draw.SIZES or isinstance(body["drawMp"], bool):
+                    return JSONResponse({"error": t("尺寸只能是 1、2、4 MP")}, status_code=400)
+                changes["qq_draw_mp"] = body["drawMp"]
+            if "drawCommands" in body:
+                cmds = body["drawCommands"]
+                if not isinstance(cmds, list) or any(c not in _draw.COMMANDS for c in cmds):
+                    return JSONResponse({"error": t("没有这个指令")}, status_code=400)
+                changes["qq_draw_commands"] = [c for c in _draw.COMMANDS if c in cmds]
+            if "dailyLimit" in body:
+                n = body["dailyLimit"]
+                if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 10000:
+                    return JSONResponse({"error": t("每天上限要在 0 到 10000 之间")}, status_code=400)
+                changes["qq_daily_limit"] = n
+            if changes:
+                await run_in_threadpool(lambda: self.core.update_settings(**changes))
+            if "qq_api_url" in changes:
+                await run_in_threadpool(self._napcat_restart)
+            if "qq_group_keep_months" in changes:   # 改短了：更早的群聊记录马上删（界面上提醒过）
+                await run_in_threadpool(self.core.groupbot.prune, self.core.settings.qq_group_keep_months * 30)
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def qq_enable(self, request: Request) -> Response:
+        body = await request.json()
+        if body.get("enabled") and not self.core.settings.qq_token_protected:
+            return JSONResponse({"error": t("先生成访问密码")}, status_code=400)
+        await run_in_threadpool(self.core.set_qq_enabled, bool(body.get("enabled")))
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def qq_token(self, request: Request) -> Response:
+        """访问密码：{"new": true} 换一个新的；否则返回当前的（只在本机界面上显示，给用户复制到 NapCat）。"""
+        body = await request.json()
+        if body.get("new") or not self.core.settings.qq_token_protected:
+            new = secrets.token_urlsafe(24)
+            self.core.update_settings(qq_token_protected=vault.protect(new))
+            await run_in_threadpool(self._napcat_restart)   # 本程序管着的 NapCat 要用新密码重新启动
+            return JSONResponse({"token": new})
+        return JSONResponse({"token": self.core.qq.token()})
+
+    async def qq_test(self, request: Request) -> Response:
+        try:
+            who = await run_in_threadpool(self.core.qq.test)
+        except RuntimeError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"ok": True, **who})
+
+    async def qq_folder(self, request: Request) -> Response:
+        """表情包 / 发图片的文件夹：选一个（桌面版弹窗），或 {"clear": true} 清掉。"""
+        key = {"stickers": "qq_sticker_dir", "images": "qq_image_dir"}.get(request.path_params["kind"])
+        if not key:
+            return JSONResponse({"error": "unknown"}, status_code=404)
+        body = await request.json() if await request.body() else {}
+        if body.get("clear"):
+            folder = ""
+        else:
+            if not self.pick_folder:
+                return JSONResponse({"error": t("只有桌面版能选择文件夹")}, status_code=400)
+            folder = await run_in_threadpool(self.pick_folder)
+            if not folder:
+                return JSONResponse({"cancelled": True})
+        await run_in_threadpool(lambda: self.core.update_settings(**{key: str(folder)}))
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def qq_groups(self, request: Request) -> Response:
+        """小号加入的群（勾没勾、记忆几条、今天回了几次）。"""
+        rows = await run_in_threadpool(self.core.groupbot.group_list)
+        return JSONResponse({"groups": rows, "error": self.core.groupbot.last_error})
+
+    async def qq_group_toggle(self, request: Request) -> Response:
+        from awy.groupbot import is_gid
+        body = await request.json()
+        gid = str(body.get("id", ""))
+        if not is_gid(gid):
+            return JSONResponse({"error": t("群号不对")}, status_code=400)
+        groups = [g for g in self.core.settings.qq_groups if g != gid] + ([gid] if body.get("on") else [])
+        await run_in_threadpool(lambda: self.core.update_settings(qq_groups=groups))
+        return await self.qq_groups(request)
+
+    async def qq_draw_users(self, request: Request) -> Response:
+        """某个群里谁能用画图指令：{"gid", "users": "123, 456"}。只在这个群里有效，不能私聊用。"""
+        from awy.groupbot import is_gid
+        body = await request.json()
+        gid = str(body.get("gid", ""))
+        if not is_gid(gid):
+            return JSONResponse({"error": t("群号不对")}, status_code=400)
+        try:
+            users = _draw.clean_users(body.get("users", ""))
+        except ValueError as e:
+            return JSONResponse({"error": t("QQ 号格式不对：{x}", x=str(e)[:20])}, status_code=400)
+        table = {g: list(v) for g, v in (self.core.settings.qq_draw_users or {}).items() if is_gid(g) and isinstance(v, list)}
+        if users:
+            table[gid] = users
+        else:
+            table.pop(gid, None)
+        await run_in_threadpool(lambda: self.core.update_settings(qq_draw_users=table))
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def qq_draw_skills(self, request: Request) -> Response:
+        """出图 Skill 在哪：选文件夹（里面要有 krea-turbe），或 {"reset": true} 用默认的 ~/.claude/skills。"""
+        body = await request.json() if await request.body() else {}
+        if body.get("reset"):
+            folder = ""
+        else:
+            if not self.pick_folder:
+                return JSONResponse({"error": t("只有桌面版能选择文件夹")}, status_code=400)
+            folder = await run_in_threadpool(self.pick_folder)
+            if not folder:
+                return JSONResponse({"cancelled": True})
+            if not (Path(folder) / _draw.SCRIPT).is_file():
+                return JSONResponse({"error": t("这个文件夹里没有 krea-turbe 的出图脚本，请选放 Skill 的那个文件夹")}, status_code=400)
+        await run_in_threadpool(lambda: self.core.update_settings(qq_skills_dir=str(folder)))
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def qq_group_folder(self, request: Request) -> Response:
+        """群聊记忆换个文件夹（整个搬过去）；{"reset": true} = 搬回数据目录。"""
+        from awy import groupbot
+        body = await request.json() if await request.body() else {}
+        if body.get("reset"):
+            dest = paths.default_groups_dir()
+            if not self.core.settings.qq_group_dir:
+                return JSONResponse(await run_in_threadpool(self.core.qq_status))
+        else:
+            if not self.pick_folder:
+                return JSONResponse({"error": t("只有桌面版能选择文件夹")}, status_code=400)
+            folder = await run_in_threadpool(self.pick_folder)
+            if not folder:
+                return JSONResponse({"cancelled": True})
+            try:
+                dest = groupbot.plan_folder(Path(folder))
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+        try:
+            await run_in_threadpool(groupbot.move_groups, dest)
+        except OSError as e:
+            return JSONResponse({"error": t("搬的时候出错了，原来的没动：{e}", e=e)}, status_code=500)
+        new = "" if dest == paths.default_groups_dir() else str(dest)
+        await run_in_threadpool(lambda: self.core.update_settings(qq_group_dir=new))
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def qq_group_export(self, request: Request) -> Response:
+        from awy import groupbot
+        dest = export.export_dir() / f"QQ群聊记忆-{clock.now():%Y%m%d-%H%M%S}.zip"
+        try:
+            n = await run_in_threadpool(groupbot.export_zip, dest)
+        except OSError as e:
+            return JSONResponse({"error": t("导出失败：{e}", e=e)}, status_code=500)
+        try:
+            export.reveal(dest)
+        except OSError:
+            pass
+        return JSONResponse({"path": str(dest), "groups": n, "message": t("已导出到：{path}", path=str(dest))})
+
+    async def qq_group_memory(self, request: Request) -> Response:
+        from awy import groupbot
+        gid = request.path_params["gid"]
+        if not groupbot.is_gid(gid):
+            return JSONResponse({"error": t("群号不对")}, status_code=400)
+        mem = await run_in_threadpool(groupbot.load_memory, gid)
+        return JSONResponse({"facts": mem["facts"], "organizedTo": mem.get("organizedTo", ""), "name": mem.get("name", gid)})
+
+    async def qq_group_action(self, request: Request) -> Response:
+        """organize：现在整理这个群的记忆（要点照样单向放进个人记忆）；clear：删掉这个群的记忆和群聊记录；
+        open：取消主人用 /fully close、/close、/silence 关掉或让她安静（全部取消）。"""
+        from awy import groupbot
+        gid, action = request.path_params["gid"], request.path_params["action"]
+        if not groupbot.is_gid(gid):
+            return JSONResponse({"error": t("群号不对")}, status_code=400)
+        if action == "organize":
+            try:
+                await run_in_threadpool(self.core.organize_group, gid)
+            except Exception as e:  # noqa: BLE001  AI 出错：告诉用户
+                return JSONResponse({"error": str(e)[:300]}, status_code=400)
+        elif action == "clear":
+            await run_in_threadpool(groupbot.clear_group, gid)
+        elif action == "open":   # 界面上的「让她回来」= 主人在群里发 /open（不在群里说话）
+            await run_in_threadpool(self.core.groupbot.state.fully_open, gid)
+            return await self.qq_groups(request)
+        else:
+            return JSONResponse({"error": "unknown"}, status_code=404)
+        return await self.qq_group_memory(request)
+
+    async def qq_todo_delete(self, request: Request) -> Response:
+        body = await request.json()
+        await run_in_threadpool(self.core.proactive.delete_todo, str(body.get("id", "")))
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def qq_stickers(self, request: Request) -> Response:
+        book = self.core.qq.stickers
+        entries = await run_in_threadpool(book.entries)
+        return JSONResponse({"entries": entries, "categories": await run_in_threadpool(book.categories),
+                             "inFolder": await run_in_threadpool(book.total_in_folder), "max": _qqtools.MAX_STICKERS,
+                             "progress": book.progress})
+
+    async def qq_stickers_organize(self, request: Request) -> Response:
+        if not self.core.settings.qq_sticker_dir:
+            return JSONResponse({"error": t("先选表情包文件夹")}, status_code=400)
+        await run_in_threadpool(self.core.organize_stickers)
+        return await self.qq_stickers(request)
+
+    async def qq_stickers_edit(self, request: Request) -> Response:
+        body = await request.json()
+        try:
+            await run_in_threadpool(self.core.qq.stickers.set, str(body.get("file", "")), str(body.get("name", "")),
+                                    str(body.get("category", "")))
+        except ValueError:
+            return JSONResponse({"error": t("没有这张表情包")}, status_code=404)
+        return await self.qq_stickers(request)
+
+    async def qq_sticker_img(self, request: Request) -> Response:
+        import mimetypes
+        f = self.core.qq.stickers.path_of(request.path_params["file"])   # 只给文件夹里、清单上的
+        if not f:
+            return JSONResponse({"error": "no"}, status_code=404)
+        return Response(f.read_bytes(), media_type=mimetypes.guess_type(f.name)[0] or "application/octet-stream",
+                        headers={"Cache-Control": "no-store"})
+
+    def _napcat_restart(self) -> None:
+        try:
+            self.core.napcat_restart()
+        except _napcat.NapCatError as e:
+            self.core.napcat.last_error = str(e)
+
+    async def napcat_pick(self, request: Request) -> Response:
+        """选 NapCat 文件夹（NapCat.Shell.Windows.Node.zip 解压出来的那个，或者它的上一层）。{"clear": true} = 不再由本程序管。"""
+        body = await request.json() if await request.body() else {}
+        if body.get("clear"):
+            await run_in_threadpool(self.core.napcat.stop)
+            await run_in_threadpool(lambda: self.core.update_settings(qq_napcat_dir=""))
+            return JSONResponse(await run_in_threadpool(self.core.qq_status))
+        if not self.pick_folder:
+            return JSONResponse({"error": t("只有桌面版能选择文件夹")}, status_code=400)
+        folder = await run_in_threadpool(self.pick_folder)
+        if not folder:
+            return JSONResponse({"cancelled": True})
+        root = _napcat.find_root(folder)
+        if not root:
+            return JSONResponse({"error": t("没找到 NapCat：请选 NapCat.Shell.Windows.Node.zip 解压出来的文件夹（里面有 node.exe）")},
+                                status_code=400)
+        await run_in_threadpool(lambda: self.core.update_settings(qq_napcat_dir=str(root)))
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def napcat_action(self, request: Request) -> Response:
+        """start / stop / restart：启停本程序管着的 NapCat；webui：用默认浏览器打开 NapCat 管理页（只许本机地址）。"""
+        action = request.path_params["action"]
+        try:
+            if action == "start":
+                await run_in_threadpool(self.core.napcat_start)
+            elif action == "stop":
+                await run_in_threadpool(self.core.napcat.stop)
+            elif action == "restart":
+                await run_in_threadpool(self.core.napcat.stop)
+                await run_in_threadpool(self.core.napcat_start)
+            elif action == "webui":
+                import webbrowser
+                url = self.core.napcat.webui_url
+                if not url or not _qq.is_local_url(url):
+                    return JSONResponse({"error": t("NapCat 管理页还没准备好")}, status_code=400)
+                await run_in_threadpool(webbrowser.open, url)
+            else:
+                return JSONResponse({"error": "unknown action"}, status_code=404)
+        except _napcat.NapCatError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse(await run_in_threadpool(self.core.qq_status))
+
+    async def napcat_webui_url(self, request: Request) -> Response:
+        """NapCat 管理页的地址（带它自己的登录密码），给界面嵌在软件里用。只给本机地址。"""
+        url = self.core.napcat.webui_url
+        return JSONResponse({"url": url if url and _qq.is_local_url(url) else ""})
+
+    async def napcat_qr(self, request: Request) -> Response:
+        f = self.core.napcat.qr_file()
+        if not f:
+            return JSONResponse({"error": "no qr"}, status_code=404)
+        return Response(f.read_bytes(), media_type="image/png", headers={"Cache-Control": "no-store"})
 
     # ---- 第一次打开：风险确认 → 引导（决定 0012）----
     async def terms_accept(self, request: Request) -> Response:

@@ -106,7 +106,7 @@ Markdown。第一行 `# 电脑活动摘要 <开始> – <结束>`，然后是总
   启动时还是 `swapping` 就用 backup 换回；`swapped` 且新库能打开就删掉它。没有 `stage` 的是旧版本写的，只在库打不开时换回。
   启动时换回失败会加 `"retry": true`（程序接着用当前的库）；下次换回前先把当前的库打包存进 archives/，再换回。
 - 聊天文件 `chats/YYYY-MM-DD.jsonl`：每行一条，按 `\n` 分行（不能用 splitlines）。U+2028 / U+2029 / U+0085 写成 `\uXXXX` 转义。
-  字段：`ts`、`role`（me / ai）、`text`（只发图时可以是空字符串）、`brain`，可选 `tools`（工具标签列表）、`images`（用户发的图片，`["YYYY-MM-DD/<16 位十六进制>.jpg"]`，格式不对的引用读时去掉，话保留）。
+  字段：`ts`、`role`（me / ai）、`text`（只发图时可以是空字符串）、`brain`，可选 `tools`（工具标签列表）、`via`（从哪里聊的：`qq` = QQ 私人 Bot，没有 = 在程序里），`images`（用户发的图片，`["YYYY-MM-DD/<16 位十六进制>.jpg"]`，格式不对的引用读时去掉，话保留）。
 - 聊天图片 `chat-images/YYYY-MM-DD/<内容 SHA-256 前 16 位>.jpg`：页面先缩到最长边 1600 并转成 JPEG（照片里的位置等信息随之去掉），一条最多 4 张、每张不超过 3 MB。只存在本机；记忆存档里不带图片，只带上面的引用。
 - `prefs/prefs.json`：界面偏好。`veil`（壁纸遮罩）、`side`（侧边栏收起）、`tlorder`（只会是 `"desc"`：首页时间线从晚到早）；
   主题（决定 0013）：`skin`（只会是 `"glass"`）、`glassbg`（`"wall"`）、`glassmode`（`"light"` / `"dark"`）、`motion`（`"full"` / `"off"`）、
@@ -127,3 +127,23 @@ Markdown。第一行 `# 电脑活动摘要 <开始> – <结束>`，然后是总
 
 导入时检查：manifest 的 app、format、schema 不高于当前版本；memory.db 能打开、`PRAGMA integrity_check` 通过、有 facts / meta / persona 表。
 只读取上面这些固定名字的成员（聊天文件名必须是日期），不按压缩包里的路径解压，防止路径穿越。
+
+## 群聊 Bot（决定 0017）
+
+```
+groups/<群号>/memory.json            {"name", "facts": [{"kind": 群友|群里的事|梗和习惯, "text"}], "organizedTo", "updated"}
+groups/<群号>/log/<YYYY-MM-DD>.jsonl  每行 {"ts"（到微秒）, "uid", "name", "text", "mid", "reply"?, "bot"?}
+agents/qq/group_state.json           {"closed": [群号], "fully": [群号], "silence": {群号: 安静到的时间戳}}
+                                     （主人的 /close、/fully close、/silence，不进备份）
+agents/qq/draw_usage.json            {"day", "counts": {QQ 号: 今天画了几张}}（主人不算，不进备份）
+agents/qq/draw/<时间>.txt            画图时 AI 写的英文提示词，交给出图脚本后马上删
+（画出来的图在 ComfyUI 自己的 output/QQ/<指令>/ 里，不在本程序的数据目录）
+agents/antigravity-worker/AGENTS.md   私聊助手（决定 0020）的说明；它的 agy 会话存在 ~/.gemini/antigravity-cli，
+                                     做满 8 件换新会话时、程序退出时删掉（只删写着这个目录的）
+agents/qq/inbox/<编号>.png|jpg|webp  助手开着时主人在 QQ 私聊发的原图（给助手图生图用），7 天或多于 60 张就删，不进备份
+agents/qq/inbox/index.json           {"next": 下一个编号, "items": {编号: {"file", "ts"}}}
+```
+
+- 只有「群聊 Bot」页勾选的群才有。`bot: true` 是群聊 Bot 自己发的。按「群聊记录留多久」（月）清理，记忆清单不删。
+- 用户可以把整个 groups 换到别的文件夹（设置 `qq_group_dir`，那里叫 `AlwaysWithYou-QQ群聊记忆`），结构一样。
+- 压缩包里放在 `groups/` 下（导出时打码）；导入时逐行检查，看不懂的丢掉。
