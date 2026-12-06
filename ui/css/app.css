@@ -126,6 +126,22 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .cmd-set { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 24px; margin: 14px 0 4px; }
 .cmd-set label.small { display: block; margin-bottom: 4px; }
 .cmd-more { margin-top: 10px; }
+.cmd-bad { color: var(--warm); font-size: 13px; margin-left: 6px; }
+/* 引导最后一页：还可以加 */
+.g-more { margin-top: 18px; }
+.g-adds { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0 12px; }
+.g-add { padding: 10px 14px; }
+.g-add .g-h { margin: 0 0 4px; }
+.g-add .small { margin: 0 0 8px; }
+.g-add .g-save-row { margin-top: 8px; }
+@media (max-width: 720px) { .g-adds { grid-template-columns: 1fr; } }
+.preset-edit { margin-top: 12px; display: grid; gap: 12px; }
+.preset-card { padding: 12px 14px; }
+.preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin-bottom: 8px; }
+.preset-grid label { display: grid; gap: 4px; }
+.preset-grid .wide { grid-column: 1 / -1; }
+.preset-check { display: flex !important; align-items: center; gap: 6px; }
+@media (max-width: 640px) { .preset-grid { grid-template-columns: 1fr; } }
 .cmd-more .small { margin: 6px 0; }
 @media (max-width: 640px) { .cmd-row { grid-template-columns: 1fr auto; } .cmd-row .cmd-desc { grid-column: 1 / -1; grid-row: 2; } }
 .stk-box { margin-top: 6px; }

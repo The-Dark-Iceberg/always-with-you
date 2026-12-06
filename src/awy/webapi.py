@@ -637,11 +637,11 @@ class WebApi:
                 if body["drawMp"] not in _draw.SIZES or isinstance(body["drawMp"], bool):
                     return JSONResponse({"error": t("尺寸只能是 1、2、4 MP")}, status_code=400)
                 changes["qq_draw_mp"] = body["drawMp"]
-            if "drawCommands" in body:
-                cmds = body["drawCommands"]
-                if not isinstance(cmds, list) or any(c not in _draw.COMMANDS for c in cmds):
-                    return JSONResponse({"error": t("没有这个指令")}, status_code=400)
-                changes["qq_draw_commands"] = [c for c in _draw.COMMANDS if c in cmds]
+            if "drawPresets" in body:
+                try:
+                    changes["qq_draw_presets"] = _draw.clean_presets(body["drawPresets"])
+                except ValueError as e:
+                    return JSONResponse({"error": str(e)}, status_code=400)
             if "dailyLimit" in body:
                 n = body["dailyLimit"]
                 if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 10000:
@@ -731,7 +731,7 @@ class WebApi:
         return JSONResponse(await run_in_threadpool(self.core.qq_status))
 
     async def qq_draw_skills(self, request: Request) -> Response:
-        """出图 Skill 在哪：选文件夹（里面要有 krea-turbe），或 {"reset": true} 用默认的 ~/.claude/skills。"""
+        """出图 Skill 在哪：选文件夹，或 {"reset": true} 用默认的 ~/.claude/skills。"""
         body = await request.json() if await request.body() else {}
         if body.get("reset"):
             folder = ""
@@ -741,8 +741,6 @@ class WebApi:
             folder = await run_in_threadpool(self.pick_folder)
             if not folder:
                 return JSONResponse({"cancelled": True})
-            if not (Path(folder) / _draw.SCRIPT).is_file():
-                return JSONResponse({"error": t("这个文件夹里没有 krea-turbe 的出图脚本，请选放 Skill 的那个文件夹")}, status_code=400)
         await run_in_threadpool(lambda: self.core.update_settings(qq_skills_dir=str(folder)))
         return JSONResponse(await run_in_threadpool(self.core.qq_status))
 

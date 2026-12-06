@@ -138,6 +138,7 @@ agents/qq/group_state.json           {"closed": [群号], "fully": [群号], "si
 agents/qq/draw_usage.json            {"day", "counts": {QQ 号: 今天画了几张}}（主人不算，不进备份）
 agents/qq/draw/<时间>.txt            画图时 AI 写的英文提示词，交给出图脚本后马上删
 （画出来的图在 ComfyUI 自己的 output/QQ/<指令>/ 里，不在本程序的数据目录）
+（config.json 里 qq_draw_presets：画图指令表 [{cmd, name, script, guide, section, style, hires, lora, on}]，路径都是技能文件夹里的相对路径）
 agents/antigravity-worker/AGENTS.md   私聊助手（决定 0020）的说明；它的 agy 会话存在 ~/.gemini/antigravity-cli，
                                      做满 8 件换新会话时、程序退出时删掉（只删写着这个目录的）
 agents/qq/inbox/<编号>.png|jpg|webp  助手开着时主人在 QQ 私聊发的原图（给助手图生图用），7 天或多于 60 张就删，不进备份

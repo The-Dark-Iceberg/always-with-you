@@ -1138,9 +1138,48 @@
     return '<section class="card section cmd-card" data-sketch><div class="cmd-head"><div><h2>' + title + "</h2>" +
       (sub ? '<p class="small">' + sub + "</p>" : "") + "</div>" + (side ? '<div class="cmd-side">' + side + "</div>" : "") + "</div>" + body + "</section>";
   }
+  // 画图指令表（决定 0021）：每条指令用哪个出图脚本、写法说明、画风……存在本机设置里，代码里不写任何人的技能
+  var drawDraft = null;   // 正在改、还没保存的指令表（null = 没在改）
+  function presetEditor(list) {
+    if (!drawDraft) return '<div class="avatar-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qqp-edit">' + ico("pencil") + T("编辑指令表") + "</button></div>";
+    var inp = function (id, v, ph, w) {
+      return '<span class="input-wrap" data-sketch data-sketch-tone="soft"' + (w ? ' style="width:' + w + '"' : "") + '><input class="input" id="' + id + '" value="' + esc(v || "") + '" placeholder="' + esc(ph || "") + '"></span>';
+    };
+    var h = '<div class="preset-edit">';
+    drawDraft.forEach(function (p, i) {
+      h += '<div class="preset-card" data-sketch data-sketch-tone="soft"><div class="preset-grid">' +
+        '<label class="small">' + T("指令名（英文）") + inp("qqp-cmd-" + i, p.cmd, "draw-night") + "</label>" +
+        '<label class="small">' + T("显示名") + inp("qqp-name-" + i, p.name, T("夜景")) + "</label>" +
+        '<label class="small wide">' + T("出图脚本（技能文件夹里的相对路径）") + inp("qqp-script-" + i, p.script, "some-skill/scripts/gen.py") + "</label>" +
+        '<label class="small wide">' + T("写法说明（可不填）") + inp("qqp-guide-" + i, p.guide, "some-skill/SKILL.md") + "</label>" +
+        '<label class="small">' + T("只取哪一节（可不填）") + inp("qqp-section-" + i, p.section, "## 1. 写提示词") + "</label>" +
+        '<label class="small">' + T("画风参数（--style，可不填）") + inp("qqp-style-" + i, p.style, "") + "</label>" +
+        '<label class="small">' + T("角色 LoRA（提到角色名时自动带，可不填）") + inp("qqp-lora-" + i, p.lora, "") + "</label>" +
+        '<label class="small preset-check"><input type="checkbox" id="qqp-hires-' + i + '"' + (p.hires ? " checked" : "") + "> " + T("放大精修（先出一半尺寸再放大，更清楚）") + "</label>" +
+        '</div><div class="avatar-row"><button class="btn quiet" data-act="qqp-del" data-i="' + i + '">' + ico("close") + T("删掉这条") + "</button></div></div>";
+    });
+    h += '<div class="avatar-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qqp-add">' + ico("spark") + T("加一条") + "</button>" +
+      '<button class="btn primary" data-sketch data-act="qqp-save">' + ico("check") + T("保存指令表") + "</button>" +
+      '<button class="btn quiet" data-act="qqp-cancel">' + T("不改了") + "</button></div>" +
+      '<p class="small cmd-note">' + T("出图脚本要是 krea_gen.py 这一类（认 --prompt-file、--mp 这些参数）。路径都写技能文件夹里的相对路径；技能文件夹在下面「出图程序和规矩」里看。") + "</p></div>";
+    return h;
+  }
+  function presetCollect() {
+    return drawDraft.map(function (p, i) {
+      var v = function (k) { var el = document.getElementById("qqp-" + k + "-" + i); return el ? el.value.trim() : ""; };
+      var hi = document.getElementById("qqp-hires-" + i);
+      return { cmd: v("cmd"), name: v("name"), script: v("script"), guide: v("guide"), section: v("section"), style: v("style"),
+        lora: v("lora"), hires: !!(hi && hi.checked), on: p.on !== false };
+    });
+  }
+  function presetPlain(list) {   // 去掉界面用的 files，只留存进设置的那些
+    return list.map(function (p) {
+      return { cmd: p.cmd, name: p.name, script: p.script, guide: p.guide, section: p.section, style: p.style, lora: p.lora, hires: !!p.hires, on: p.on !== false };
+    });
+  }
   function qqCommandsBox(st) {
     if (!st) return '<section class="card section" data-sketch><p class="small">' + T("正在读取…") + "</p></section>";
-    var h = "", g = st.group || {}, d = st.draw || {}, names = d.names || {}, tl = st.tools || {}, hp = tl.helper || {};
+    var h = "", g = st.group || {}, d = st.draw || {}, tl = st.tools || {}, hp = tl.helper || {};
     var off = function (text) { return '<p class="small cmd-warn">' + text + "</p>"; };
     var pill = function (on, yes, no) { return '<span class="cmd-pill' + (on ? " on" : "") + '">' + (on ? yes : no) + "</span>"; };
     if (!st.owner) h += '<p class="small cmd-warn">' + T("还没填主人的 QQ 号：在「私人 Bot」里填，指令才认得你。") + "</p>";
@@ -1168,10 +1207,15 @@
     if (d.groupEnabled) where.push(T("勾选的群（你和授权的人）"));
     var drawBody = (where.length ? '<p class="small">' + T("现在能用的地方：{list}", { list: where.join("、") }) + "</p>" :
       off(T("私聊工具、群聊工具里的「画图」都还关着，下面的指令暂时不管用。")));
-    drawBody += cmdRows((d.all || []).map(function (c) {
-      return ["/" + c + ' <span class="cmd-arg">' + T("描述") + "</span>", esc(names[c] || ""), sw("qqd-" + c, (d.commands || []).indexOf(c) >= 0, "")];
-    }));
-    drawBody += '<p class="small cmd-note">' + T("全是文生图，例如：/krea2-aurora 傍晚阳台上吃冰淇淋的女孩。只用指令后面这句话，不看聊天；想结合聊天、或者图生图，在私聊里直接跟她说（要开着助手）。") + "</p>";
+    var list = drawDraft || d.presets || [];
+    drawBody += list.length ? cmdRows(list.map(function (p, i) {
+      var f = p.files || {}, warn = drawDraft ? "" : (f.script === false ? T("没找到出图脚本") : f.guide === false ? T("没找到写法说明") : "");
+      return ["/" + esc(p.cmd || "?") + ' <span class="cmd-arg">' + T("描述") + "</span>",
+        esc(p.name || "") + (warn ? ' <span class="cmd-bad">' + warn + "</span>" : ""),
+        drawDraft ? "" : sw("qqp-on-" + i, p.on !== false, "")];
+    })) : '<p class="small cmd-note">' + T("还没有画图指令。点下面「编辑指令表」加一条：选你电脑上的出图脚本和写法说明。") + "</p>";
+    drawBody += '<p class="small cmd-note">' + T("全是文生图，例如：/指令名 傍晚阳台上吃冰淇淋的女孩。只用指令后面这句话，不看聊天；想结合聊天、或者图生图，在私聊里直接跟她说（要开着助手）。") + "</p>";
+    drawBody += presetEditor(list);
     var mpSel = '<span class="input-wrap" data-sketch data-sketch-tone="soft" style="width:110px"><select class="input" id="qq-draw-mp">' + [1, 2, 4].map(function (n) {
       return '<option value="' + n + '"' + (n === d.mp ? " selected" : "") + ">" + n + " MP</option>";
     }).join("") + "</select></span>";
@@ -1309,10 +1353,27 @@
   }
   function qqRefresh() {
     if (!document.getElementById("qq-box")) return;
-    if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#qq-box")) {   // 正在填就先不刷新
+    if (drawDraft || (document.activeElement && document.activeElement.closest && document.activeElement.closest("#qq-box"))) {   // 正在填就先不刷新
       clearTimeout(qqTimer); qqTimer = setTimeout(qqRefresh, 5000); return;
     }
     A.get("/api/qq").then(qqShow, function () {});
+  }
+  // 画图指令表的按钮：编辑 / 加一条 / 删掉 / 保存 / 不改了（预览里也能点）
+  function presetAct(act, b) {
+      var lastSt = qqShow.last || (LIVE ? null : M.qq), dd = (lastSt && lastSt.draw) || {};
+      if (act === "qqp-edit") drawDraft = presetPlain(dd.presets || []);
+      else if (act === "qqp-cancel") drawDraft = null;
+      else drawDraft = presetCollect();
+      if (act === "qqp-add") drawDraft.push({ cmd: "", name: "", script: "", guide: "", section: "", style: "", lora: "", hires: false, on: true });
+      if (act === "qqp-del") drawDraft.splice(parseInt(b.getAttribute("data-i"), 10), 1);
+      if (act === "qqp-save") {
+        var send = drawDraft;
+        if (!LIVE) { drawDraft = null; toast(T("已保存")); qqShow(Object.assign({}, lastSt, { draw: Object.assign({}, dd, { presets: send }) })); return; }
+        return A.post("/api/qq", { drawPresets: send }).then(function (st) { drawDraft = null; qqShow(st); toast(T("已保存")); }, fail);
+      }
+      var box = document.getElementById("qq-box");
+      if (box && lastSt) { box.removeAttribute("data-key"); qqShow(lastSt); }
+      return;
   }
   function qqAct(act, b) {
     if (!LIVE) { toast(T("（预览演示）这里会保存设置、生成访问密码或测试连接")); return; }
@@ -1784,6 +1845,7 @@
     }
     if (act === "save") saveSettings().catch(fail);
     if (act === "g-save") guideSave().catch(fail);
+    if (act === "g-qq") { closeGuide(true); location.hash = "#qq-conn"; return; }
     if (act === "guide-open") openGuide(0);
     if (act === "g-phone-on") {
       if (!LIVE) { toast(T("（预览演示）这里会打开接收手机数据")); return; }
@@ -1837,6 +1899,7 @@
     if (act === "ext-install") installExt(b);
     if (act && act.indexOf("phone-") === 0) phoneAct(act, b);
     if (act && act.indexOf("qq-") === 0) qqAct(act, b);
+    if (act && act.indexOf("qqp-") === 0) presetAct(act, b);
     if (act === "nav-qq") { navQQOpen = !navQQOpen; renderNav(shownPage); }
     if (act === "nav-qqtools") { navToolsOpen = !navToolsOpen; renderNav(shownPage); }
     if (act === "filter") {
@@ -1914,11 +1977,11 @@
       if (!LIVE) { toast(T("已保存")); return; }
       A.post("/api/qq", { helperModel: e.target.value }).then(function (st) { qqShow(st); toast(T("已保存")); }, fail);
     }
-    if (e.target.id && e.target.id.indexOf("qqd-") === 0) {   // 画图指令各自的开关
-      var cmds = Array.prototype.filter.call(document.querySelectorAll('input[id^="qqd-"]'), function (x) { return x.checked; })
-        .map(function (x) { return x.id.slice(4); });
+    if (e.target.id && e.target.id.indexOf("qqp-on-") === 0) {   // 画图指令各自的开关：一点就存
+      var pl = presetPlain(((qqShow.last && qqShow.last.draw) || {}).presets || []), k = parseInt(e.target.id.slice(7), 10);
+      if (pl[k]) pl[k].on = e.target.checked;
       if (!LIVE) { toast(T("已保存")); return; }
-      A.post("/api/qq", { drawCommands: cmds }).then(function (st) { qqShow(st); toast(T("已保存")); }, fail);
+      A.post("/api/qq", { drawPresets: pl }).then(function (st) { qqShow(st); toast(T("已保存")); }, fail);
     }
     if (e.target.classList && e.target.classList.contains("stk-in")) stickerEdit(e.target);
     if (e.target.classList && e.target.classList.contains("grp-on")) {   // 勾选 / 取消一个群
@@ -1998,7 +2061,7 @@
   }
 
   var guide = { step: 0, el: null, s: null, brains: [], lib: null };
-  var GUIDE_STEPS = 7;
+  var GUIDE_STEPS = 6;   // 5 步必看 + 最后一页「还可以加」（2026-12-06 重做：加上 QQ，可选的都挪到最后）
   function openGuide(step) {
     leaveOk().then(function (ok) {
       if (!ok) return;
@@ -2026,8 +2089,8 @@
     var s = guide.s;
     function wrap(inner) { return '<span class="input-wrap" data-sketch data-sketch-tone="soft">' + inner + "</span>"; }
     function list(items) { return "<ul>" + items.map(function (x) { return "<li>" + x + "</li>"; }).join("") + "</ul>"; }
-    if (i === 0) return { t: T("欢迎！"), b: "<p>" + T("我会一直陪着你：记下你在电脑和手机上做了什么，定时整理成记忆，聊天时像老朋友一样懂你。") + "</p><p>" +
-      T("接下来几步帮你把它设置好，大概两三分钟。不想看的话，点左下角「跳过所有」；以后在「设置」里还能重新打开。") + "</p>" +
+    if (i === 0) return { t: T("欢迎！"), b: "<p>" + T("我会一直陪着你：记下你在电脑上做了什么，定时整理成记忆，聊天时像老朋友一样懂你。也能接进手机和 QQ。") + "</p><p>" +
+      T("接下来几步把它设置好，大概两三分钟。不想看的话，点左下角「跳过所有」；以后在「设置」里还能重新打开。") + "</p>" +
       '<h3 class="g-h">' + ico("globe") + T("先选语言") + " · Language</h3>" + langButtons(s.language) +
       '<p class="small">' + T("切换后立刻生效，不用保存。") + "</p>" };
     if (i === 1) return { t: T("我所在的地区"), b: "<p>" + T("整理时间、「今天」和记忆里的时间都按这里算。一般选「跟随电脑」就行；电脑时区和你实际生活的地方不一样时（比如人在英国、电脑还是北京时间），搜一下你所在的城市或国家，选上它。") + "</p>" +
@@ -2052,19 +2115,9 @@
         '<p class="small">' + T("整理记忆用 DeepSeek，需要这个 Key（在 platform.deepseek.com 申请）。只保存在这台电脑上，用 Windows 自带的加密功能锁住。") + "</p>" +
         (agy && agy.install ? '<p><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="install" data-id="antigravity">' + ico("download") + T("一键安装 Google Antigravity") + "</button></p>"
           : agy ? '<p class="small">Google Antigravity：' + esc(agy.stateText) + "</p>" : "") +
-        '<p class="small">' + T("聊天时 AI 可以直接上网搜索、看网页上的最新消息，不用每次问你；它不能读写你的文件，也不能运行命令。") + "</p>" + gSaveRow() };
+        '<p class="small">' + T("用哪个模型、思考多深，以后在「由谁来回答」页里换。聊天时 AI 可以直接上网搜索、看网页；陪你聊天的她动不了你的电脑（不能读写文件、运行命令）。") + "</p>" + gSaveRow() };
     }
-    if (i === 4) return { t: T("可选功能"), b: "<p>" + T("这几项都可以以后再弄。") + "</p>" +
-      '<div class="g-opt"><h3 class="g-h">' + T("按意思搜索的模型") + "</h3>" + modelBox(s) +
-      '<p class="small">' + T("bge-m3（约 2.3GB），只在本机运行。不下载也能用，只是只能按关键词搜索。") + "</p></div>" +
-      '<div class="g-opt"><h3 class="g-h">' + T("浏览器扩展") + '</h3><div class="avatar-row"><span id="ext-status" class="small"></span>' +
-      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="ext-install">' + ico("download") + T("安装浏览器扩展") + "</button></div>" +
-      '<div class="small ext-note" id="ext-note"></div></div>' +
-      '<div class="g-opt"><h3 class="g-h">' + T("手机") + "</h3>" +
-      '<p class="small">' + T("手机上装了 AwyRead 的话，它会在和电脑连同一个 Wi-Fi 时，把应用使用时长、步数、心率、睡眠加密传过来，一起整理成记忆。默认关着，不用的话跳过就行。") + "</p>" +
-      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="g-phone-on">' + ico("play") + T("打开接收手机数据") + "</button></div>" +
-      '<div class="g-opt"><h3 class="g-h">' + T("开机自动启动") + "</h3>" + sw("g-auto", s.autostart, T("只在右下角托盘里"), true) + "</div>" + gSaveRow() };
-    if (i === 5) {
+    if (i === 4) {
       var lib = guide.lib || {};
       return { t: T("你的记忆库"), b: "<p>" + T("记下的一切都在这个文件夹里，只在你的电脑上：") + "</p>" +
         '<div class="lib-path"><code>' + esc(lib.path || "—") + "</code></div>" +
@@ -2072,12 +2125,27 @@
         list([T("文件夹最外层有一份「{f}」，是写给 AI 看的说明。", { f: esc(lib.readme || "记忆库说明.md") }),
           T("C 盘空间紧张的话，可以在「设置 → 记忆库」里把它搬到别的盘。"),
           T("「导出记忆库」会生成一个压缩包（连同聊天记录，密码之类的会换成「[已隐藏]」）。在别的电脑上解压，把文件夹拖给任意 Agent，它读了说明就能接着了解你。"),
-          T("「记忆存档」里可以导入别处导出的压缩包，点「启用」就换过去；换之前会自动备份当前的记忆，随时能换回来。"),
           T("没有云端备份，记得偶尔导出一份存好。")]) };
     }
+    // 最后一页：都好了 + 还可以加（都是可选的，点了就去对应的地方）
+    var card = function (title, text, ctrl) {
+      return '<div class="g-add" data-sketch data-sketch-tone="soft"><h3 class="g-h">' + title + '</h3><p class="small">' + text + "</p>" + (ctrl || "") + "</div>";
+    };
     return { t: T("都设置好了"), b: "<p>" + T("现在它会开始陪着你。点左边的「陪我聊聊」就能和它说话。") + "</p>" +
       '<div class="avatar-row"><span class="avatar-preview" data-sketch="circle" data-sketch-tone="soft">' + avatarInner() + "</span>" +
       '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="avatar-pick">' + ico("image") + T("换一个头像（可选）") + "</button></div>" +
+      '<h3 class="g-h g-more">' + T("还可以加（都可以以后再弄）") + "</h3>" +
+      '<div class="g-adds">' +
+      card(T("QQ"), T("用你的 QQ 小号接进来：私聊里陪你聊、会主动找你；也可以进你勾选的群。还能配一个会用电脑的「助手」帮你画图、找文件。要用第三方工具 NapCat，可能违反 QQ 用户协议，只用小号。"),
+        '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="g-qq">' + ico("arrow-right") + T("去设置 QQ") + "</button>") +
+      card(T("手机"), T("手机上装了 AwyRead 的话，连同一个 Wi-Fi 时把应用使用时长、步数、心率、睡眠加密传过来。"),
+        '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="g-phone-on">' + ico("play") + T("打开接收手机数据") + "</button>") +
+      card(T("浏览器扩展"), T("记下你看过的 https 网页和搜索词（不进无痕窗口）。"),
+        '<div class="avatar-row"><span id="ext-status" class="small"></span><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="ext-install">' + ico("download") + T("安装浏览器扩展") + "</button></div>" +
+        '<div class="small ext-note" id="ext-note"></div>') +
+      card(T("按意思搜索的模型"), T("bge-m3（约 2.3GB），只在本机运行。不下载也能用，只是只能按关键词搜索。"), modelBox(s)) +
+      card(T("开机自动启动"), T("只在右下角托盘里。"), sw("g-auto", s.autostart, T("开机自动启动"), true)) +
+      "</div>" + gSaveRow() +
       list([T("以后改设置，改完都要点「保存」。"), T("想再看一遍这个引导：「设置 → 其他 → 重新打开引导」。")]) };
   }
   function renderGuide() {
@@ -2093,7 +2161,7 @@
     var body = document.getElementById("g-body");
     trackForm(body.querySelector("[data-save]") ? body : null, guideSave);
     if (i === 1) fillZones("g-tz");
-    if (i === 4 && LIVE) { pollModel(); extStatus(); }
+    if (i === GUIDE_STEPS - 1 && LIVE) { pollModel(); extStatus(); }
   }
   function guideSave() {
     var body = {}, g = function (id) { return document.getElementById(id); };

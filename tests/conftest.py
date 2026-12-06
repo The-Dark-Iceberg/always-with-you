@@ -11,6 +11,9 @@ def data_dir(tmp_path, monkeypatch):
     from awy import chat, paths
     monkeypatch.setattr(paths, "_groups_override", None)   # 群聊记忆的自定义文件夹：每个测试从默认开始
     monkeypatch.setattr(chat, "AGY_CLI_DIR", tmp_path / "agy-cli")   # 清理 agy 旧会话：测试里绝不碰真实的 ~/.gemini
+    from awy import worker
+    monkeypatch.setattr(worker, "AGY_SKILLS_CONFIG", tmp_path / "agy-skills.json")   # 助手会的技能：也不读真实的
+    worker._skills_cache.update(at=0.0, list=[])
     from awy import i18n
     monkeypatch.setattr(i18n, "system_lang", lambda: "zh")   # 测试一律用中文，不受这台电脑的系统语言影响
     i18n.set_lang("zh")

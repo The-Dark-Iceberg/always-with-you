@@ -75,8 +75,10 @@ window.MOCK = {
       helper: { busy: true, task: "用 krea-aurora 画：她陪主人熬夜写代码，竖图 2MP", seconds: 42, steps: [], last: {} } },
     group: { enabled: true, persona: "", brain: "", dailyLimit: 50, cooldown: 20, stickers: false, digest: true, groups: ["123456789"], lastError: "",
       dir: "C:\\Users\\me\\AppData\\Local\\AlwaysWithYou\\groups", customDir: false, keepMonths: 3, maxFacts: 40, receiveImages: false, poke: false, sendImages: false, commands: true },
-    draw: { enabled: true, groupEnabled: false, commands: ["krea2-light", "krea2-aurora", "krea2-turbe"], all: ["krea2-light", "krea2-aurora", "krea2-turbe"],
-      names: { "krea2-light": "光影配方", "krea2-aurora": "极光旧梦", "krea2-turbe": "Krea2 Turbo" }, mp: 2, daily: 5, users: { "123456789": ["30001"] },
+    draw: { enabled: true, groupEnabled: false, presets: [
+        { cmd: "draw-night", name: "夜景", script: "my-skill/scripts/gen.py", guide: "my-skill/night.md", section: "", style: "night", lora: "", hires: true, on: true, files: { script: true, guide: true } },
+        { cmd: "draw-plain", name: "直出", script: "my-skill/scripts/gen.py", guide: "", section: "", style: "", lora: "", hires: false, on: false, files: { script: true, guide: null } }],
+      mp: 2, daily: 5, users: { "123456789": ["30001"] },
       skillsDir: "C:\\Users\\me\\.claude\\skills", customSkillsDir: false, python: true, running: null, lastDone: "", lastError: "" },
     proactive: { sentToday: 1, awaiting: true, todos: [{ id: "a1", at: "2026-12-06T15:00", text: "问问考试考得怎么样" }] } },
   qqGroups: { error: "", groups: [{ id: "123456789", name: "期末复习互助群", members: 42, on: true, facts: 6, today: 3, organizedTo: "", size: 2411724, closed: false, fully: false, silentUntil: "21:40" },

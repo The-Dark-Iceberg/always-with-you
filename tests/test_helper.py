@@ -2,6 +2,7 @@
 做完程序转告她、图片直接发；会话满了换新的并删掉旧的。这里用假的 agy，不花额度、不碰真实的 ~/.gemini。"""
 
 import json
+from pathlib import Path
 import queue
 import time
 
@@ -419,13 +420,13 @@ def test_agent_commands_toggle_switch_and_skip_chat():
 
 
 def test_helper_model_choice(tmp_path):
-    s = Settings(qq_full_access=True, antigravity_model="gemini-4-hydrogen-low")
+    s = Settings(qq_full_access=True, antigravity_model="gemini-4-hydrogen-low", qq_helper_model="gemini-4-neon-low")
     acp = worker._make_acp(lambda: s, "agy")
     sent = []
     acp._request = lambda method, params, timeout, on_event=None: sent.append(params["modelId"]) or {"result": {}}
     acp.session, acp._available, acp._model_applied = "x", ["gemini-4-neon-low", "gemini-4-hydrogen-low"], "gemini-4-hydrogen-low"
     acp.apply_model()
-    assert sent == ["gemini-4-neon-low"]                               # 默认 Neon Low
+    assert sent == ["gemini-4-neon-low"]                               # 设置里选的（用户选了 Neon Low）
     acp.apply_model()
     assert sent == ["gemini-4-neon-low"]                               # 已经是了：不再切
     s.qq_helper_model = "gemini-9-gone"                                # agy 没有这个：退回聊天用的
@@ -445,6 +446,42 @@ def test_api_helper_model(monkeypatch):
         st = c.post("/api/qq", json={"helperModel": "gemini-4-neon-medium"}).json()
         assert st["tools"]["helperModel"] == "gemini-4-neon-medium" and core.settings.qq_helper_model == "gemini-4-neon-medium"
         assert c.post("/api/qq", json={"helperModel": "a b; rm"}).status_code == 400
-        assert Settings().qq_helper_model == "gemini-4-neon-low"
+        assert Settings().qq_helper_model == ""                         # 出厂：和聊天用同一个
     finally:
         core.store.close()
+
+
+def test_helper_model_empty_means_chat_model():
+    s = Settings(qq_full_access=True, antigravity_model="gemini-4-hydrogen-low")
+    acp = worker._make_acp(lambda: s, "agy")
+    sent = []
+    acp._request = lambda method, params, timeout, on_event=None: sent.append(params["modelId"]) or {"result": {}}
+    acp.session, acp._available, acp._model_applied = "x", ["gemini-4-neon-low", "gemini-4-hydrogen-low"], "gemini-4-neon-low"
+    acp.apply_model()
+    assert sent == ["gemini-4-hydrogen-low"]
+
+
+def test_agy_skills_list_goes_into_her_guide(tmp_path):
+    folder = tmp_path / "my-skills"
+    for name, head in (("paint-a", "---\nname: paint-a\ndescription: 画油画风格的图。触发词：油画\n---\n"),
+                       ("notes", "没有前言的说明")):
+        (folder / name).mkdir(parents=True)
+        (folder / name / "SKILL.md").write_text(head, encoding="utf-8")
+    (folder / "not-a-skill").mkdir()
+    worker.AGY_SKILLS_CONFIG.write_text(json.dumps({"entries": [{"path": str(folder)}]}), encoding="utf-8")
+    worker._skills_cache.update(at=0.0, list=[])
+    assert worker.agy_skills() == [("notes", ""), ("paint-a", "画油画风格的图")]
+    g = qqtools.guide(_settings(qq_full_access=True), [])
+    assert "助手装好的技能：notes；paint-a（画油画风格的图）" in g
+    worker._skills_cache.update(at=0.0, list=[])
+    worker.AGY_SKILLS_CONFIG.write_text("坏了", encoding="utf-8")
+    assert worker.agy_skills() == [] and "助手装好的技能" not in qqtools.guide(_settings(qq_full_access=True), [])
+
+
+def test_no_personal_skill_names_in_code():
+    """决定 0021：代码里不写任何人自己的技能（用户的技能名只该出现在他自己的设置和技能文件夹里）。"""
+    import awy
+    src = Path(awy.__file__).parent
+    names = ("krea-light", "krea-aurora", "krea-turbe", "krea-i2i", "anima-gen", "krea2-", "光影配方", "极光旧梦", "AI娘", "aaalice")
+    hits = [(f.name, n) for f in src.rglob("*.py") for n in names if n in f.read_text(encoding="utf-8")]
+    assert hits == []

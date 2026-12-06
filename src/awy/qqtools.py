@@ -275,9 +275,13 @@ def guide(s: Settings, categories: list[str]) -> str:
     if s.qq_followups or s.qq_morning or s.qq_evening or s.qq_idle:
         lines.append(f"- 开头标着 [QQ·主动] 的不是对方说的话，是程序到点提醒你可以主动找他；想说就写要发的话，不想说就只写 {NO_REPLY}。")
     if helper_on(s):
-        lines += ["- 你有一个能用主人电脑的助手（另一个 AI）：会画图（主人装好的 ComfyUI 技能：krea-light 光影配方、krea-aurora 极光旧梦、"
-                  "krea-turbe、anima-gen）、图生图（krea-i2i：按主人发的图保姿势保构图，换角色、换衣服、换画风或光影）、查找整理文件、跑脚本。"
-                  "你自己不能动电脑。QQ 上主人要你做这类事时，单独写 [交给助手:任务]。",
+        from awy.worker import agy_skills
+        skills = agy_skills()
+        lines += ["- 你有一个能用主人电脑的助手（另一个 AI）：会查找整理文件、跑脚本，也能用主人在电脑上装好的技能（比如画图、图生图）。"
+                  "你自己不能动电脑。QQ 上主人要你做这类事时，单独写 [交给助手:任务]。"]
+        if skills:
+            lines.append("- 助手装好的技能：" + "；".join(f"{n}（{d}）" if d else n for n, d in skills) + "。")
+        lines += [
                   "- 助手看不到你们的聊天，任务要写完整：做什么；画图写清楚用哪个技能或画风、画什么（人物、动作、场景、光线、氛围）、"
                   "横图竖图、尺寸（主人没说就 2MP）；改上一张时写清楚沿用哪张、种子多少、改哪里。任务里不要用方括号。",
                   "- 主人发的图片后面会标上 [图#编号]。要助手用哪张图（比如图生图）时，在任务里写「图#编号」，程序会把原图交给助手；"

@@ -135,7 +135,7 @@ class Settings:
     # QQ 上画图（draw.py，决定 0018）：调用户自己的出图 Skill（只调用、不改），默认关
     qq_draw: bool = False                   # 私聊里主人能用
     qq_group_draw: bool = False             # 群里：主人，和主人在这个群授权的人
-    qq_draw_commands: list[str] = field(default_factory=lambda: ["krea2-light", "krea2-aurora", "krea2-turbe"])
+    qq_draw_presets: list = field(default_factory=list)   # 画图指令表（决定 0021，主人自己填，见 draw.clean_presets）；出厂是空的
     qq_draw_mp: int = 2                     # 成图多少 MP：1 / 2 / 4（默认 2，省电脑）
     qq_draw_daily: int = 5                  # 除主人外，每人每天最多画几张
     qq_draw_users: dict = field(default_factory=dict)   # {群号: [被授权的 QQ 号]}：只能在授权的那个群里用
@@ -143,7 +143,7 @@ class Settings:
     # 私聊的「助手」（决定 0020，试验）：聊天的她把要动电脑的事交给一个单独的 Antigravity 会话（worker.py），
     # 那个会话的工具请求全部放行（能用用户装的技能画图、读写文件、运行命令）。默认关；聊天、群聊的会话不受影响
     qq_full_access: bool = False
-    qq_helper_model: str = "gemini-4-neon-low"   # 助手用哪个 Antigravity 模型（用户选的：Neon 审美好；Low = 思考强度低）；agy 没有就用聊天的
+    qq_helper_model: str = ""   # 助手用哪个 Antigravity 模型（空 = 和聊天用同一个）；agy 没有选的这个就用聊天的
 
     # 其他
     autostart: bool = False

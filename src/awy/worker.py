@@ -43,6 +43,8 @@ IMAGE = re.compile(r"\[本机图片[:：]\s*([^\]\n]{1,300})\]")
 REF = re.compile(r"图#(\d{1,6})(?!\d)")   # 任务里提到主人发的第几张图（图#12）；用 # 免得和「出图2张」搞混
 INBOX_KEEP_DAYS = 7              # 主人发的原图留几天（给助手图生图用）
 INBOX_MAX = 60                   # 最多留几张
+AGY_SKILLS_CONFIG = Path.home() / ".gemini" / "config" / "skills.json"   # Antigravity 认哪些技能文件夹（用户自己设的）
+MAX_SKILLS = 15
 
 WORKER_GUIDE = """# 你是「助手」
 
@@ -50,7 +52,7 @@ WORKER_GUIDE = """# 你是「助手」
 你没法直接和主人说话，也看不到她们的聊天；你的汇报会由程序转给她，再由她告诉主人。
 
 ## 可以做
-- 读写文件、运行命令、使用装好的技能（比如画图的 krea-light、krea-aurora、krea-turbe、anima-gen，图生图的 krea-i2i：先读技能说明再做）。
+- 读写文件、运行命令、使用这台电脑上装好的技能（画图、图生图之类：先读技能说明再做）。
 - 任务里提到「图#编号」（主人在 QQ 上发的图）时，程序会在任务后面附上原图文件的完整路径。只用附上的这些文件，别去翻别的聊天图片。
 
 ## 规矩
@@ -82,6 +84,42 @@ def parse_report(text: str) -> dict:
     summary = re.sub(r"\n{3,}", "\n\n", summary)[:1500]
     return {"done": done, "ok": done and not fail, "reason": ((fail.group(1) or "").strip() if fail else ""),
             "images": images[:MAX_IMAGES], "summary": summary}
+
+
+_skills_cache: dict = {"at": 0.0, "list": []}
+
+
+def agy_skills() -> list[tuple[str, str]]:
+    """这台电脑上 Antigravity 装了哪些技能：[(名字, 一句话说明)]，告诉聊天的她助手会什么（决定 0021：代码里不写任何人的技能）。
+    读 Antigravity 自己的 skills.json 里登记的文件夹，每个带 SKILL.md 的子文件夹算一个。只读不改；10 分钟读一次。"""
+    if time.time() - _skills_cache["at"] < 600:
+        return _skills_cache["list"]
+    out: list[tuple[str, str]] = []
+    try:
+        cfg = json.loads(AGY_SKILLS_CONFIG.read_text(encoding="utf-8"))
+        folders = [Path(str(e.get("path"))) for e in cfg.get("entries") or [] if isinstance(e, dict) and e.get("path")]
+    except (OSError, ValueError, AttributeError):
+        folders = []
+    for folder in folders:
+        try:
+            subs = sorted(d for d in folder.iterdir() if (d / "SKILL.md").is_file())
+        except OSError:
+            continue
+        for d in subs:
+            desc = ""
+            try:
+                head = (d / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:3000]
+                m = re.search(r"^description:\s*(.+)$", head, re.M)
+                if m:
+                    desc = re.split(r"[。：:；;\n]", m.group(1).strip().strip("\"'"))[0][:40]
+            except OSError:
+                pass
+            if all(n != d.name for n, _ in out):
+                out.append((d.name, desc))
+            if len(out) >= MAX_SKILLS:
+                break
+    _skills_cache.update(at=time.time(), list=out)
+    return out
 
 
 class Inbox:
