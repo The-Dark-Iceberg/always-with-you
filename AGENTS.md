@@ -12,8 +12,8 @@
 
 ## 开工前必读（按顺序）
 
-1. `docs/HANDOFF.md` —— 上一位做到哪了、下一步做什么。**最重要。** 最上面「现阶段总览」一节说了现在的状态
-   （包括哪些还没提交、哪些没在真 QQ 上试过、用户的规矩和踩过的坑）。
+1. `docs/HANDOFF.md` —— 上一位做到哪了、下一步做什么。**最重要。** 最上面「现阶段总结」一节说了现在的状态
+   （版本、用户电脑上的情况、哪些没在真 QQ 上试过、接下来做什么、怎么打包发布、用户的规矩和踩过的坑）。
 2. `docs/VISION.md` —— 要做什么、明确不做什么。
 3. `docs/ARCHITECTURE.md` —— 模块怎么分工、数据怎么流动。
 4. 要改记忆相关代码时：`docs/MEMORY_ALGORITHMS.md`、`docs/DATA_FORMAT.md`。
@@ -44,6 +44,7 @@ uv run python -m awy serve       # 无界面运行
 uv run python -m awy summary     # 打印今天的电脑活动摘要
 uv run python -m awy context     # 打印陪伴模式下 AI 看到的上下文
 powershell -File packaging\build.ps1   # 打包 exe 和安装包，见 packaging/README.md
+uv run python packaging/privacy_check.py   # 推送 / 发布前查有没有用户的个人信息（和 origin/main 比）
 ```
 
 想在不影响真实数据的情况下试运行：先设置环境变量 `AWY_DATA_DIR` 和 `AWY_COMPANION_DIR` 指向临时目录。
