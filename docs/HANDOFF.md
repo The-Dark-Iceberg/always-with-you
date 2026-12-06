@@ -8,12 +8,11 @@
 
 这一节是「现在到底是什么状态」的总结；细节在下面 12-05 那几节和 `docs/decisions/README.md` 的 0015~0020。
 
-### ⚠️ 最要紧的一件事：0.4.4 之后的东西全都没提交
-- 仓库 `main` 最后一个提交是 `cf4926e 交接记录：v0.4.4 已发布`（2026-12-01）。之后的 QQ 全部工作（决定 0015~0020）都只在工作区里：
-  改了约 30 个文件，新文件 `src/awy/{qq,qqtools,napcat,proactive,groupbot,draw,worker,deepseek_api}.py`、
-  `tests/test_{qq,qq_tools,napcat,proactive,groupbot,draw,helper,prompt_cache,agy_cleanup,updater_cleanup}.py`、
-  `packaging/release-notes/0.4.5.md` 都还是 untracked。**接手后第一件事：问用户要不要先提交**（先跑测试；提交约定见下面）。
-- 版本号已经是 0.4.5（`src/awy/__init__.py`），但 **0.4.5 没发布**（没打 tag、没建 Release）。更新说明草稿在 `packaging/release-notes/0.4.5.md`。
+### 提交和发布状态（2026-12-06 更新）
+- QQ 全部工作（决定 0015~0021）已提交并推送到 GitHub `main`（`f82c545`、`6d9e4ee`）。推送前查过：用户的 QQ 号、群号、
+  授权名单、文件夹路径、钥匙都不在提交里（拿用户本机设置里的真实值逐个比对，再查路径、邮箱、手机号、内网地址）。
+- 版本号是 0.4.5（`src/awy/__init__.py`、pyproject、uv.lock 一致），GitHub 上最新的是 v0.4.4。**0.4.5 还没发布**
+  （没打 tag、没建 Release，所以「检查更新」还看不到它）。更新说明在 `packaging/release-notes/0.4.5.md`；发布要用户点头。
 - `napcat/`（NapCat 程序，第三方）在 .gitignore 里，不进仓库。
 
 ### 现在用户电脑上的状态
