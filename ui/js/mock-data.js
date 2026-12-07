@@ -74,7 +74,8 @@ window.MOCK = {
       agyModels: [{ id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" }, { id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" }, { id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" }],
       helper: { busy: true, task: "用 krea-aurora 画：她陪主人熬夜写代码，竖图 2MP", seconds: 42, steps: [], last: {} } },
     group: { enabled: true, persona: "", brain: "", dailyLimit: 50, cooldown: 20, stickers: false, digest: true, groups: ["123456789"], lastError: "",
-      dir: "C:\\Users\\me\\AppData\\Local\\AlwaysWithYou\\groups", customDir: false, keepMonths: 3, maxFacts: 40, receiveImages: false, poke: false, sendImages: false, commands: true },
+      dir: "C:\\Users\\me\\AppData\\Local\\AlwaysWithYou\\groups", customDir: false, keepMonths: 3, maxFacts: 40, receiveImages: false, poke: false, sendImages: false, commands: true,
+      style: true, readLinks: true, readLimit: 20000 },
     draw: { enabled: true, groupEnabled: false, presets: [
         { cmd: "draw-night", name: "夜景", script: "my-skill/scripts/gen.py", guide: "my-skill/night.md", section: "", style: "night", lora: "", hires: true, on: true, files: { script: true, guide: true } },
         { cmd: "draw-plain", name: "直出", script: "my-skill/scripts/gen.py", guide: "", section: "", style: "", lora: "", hires: false, on: false, files: { script: true, guide: null } }],
@@ -83,6 +84,9 @@ window.MOCK = {
     proactive: { sentToday: 1, awaiting: true, todos: [{ id: "a1", at: "2026-12-06T15:00", text: "问问考试考得怎么样" }] } },
   qqGroups: { error: "", groups: [{ id: "123456789", name: "期末复习互助群", members: 42, on: true, facts: 6, today: 3, organizedTo: "", size: 2411724, closed: false, fully: false, silentUntil: "21:40" },
     { id: "987654321", name: "家族群", members: 18, on: false, facts: 0, today: 0, organizedTo: "" }] },
+  qqGroupMemory: { name: "期末复习互助群", organizedTo: "2026-12-06T23:30:00", styleMax: 500, styleBy: "ai", styleUpdated: "2026-12-06T23:30:12",
+    facts: [{ kind: "群友", text: "小林(30001) 在准备高数期末，常在晚上发题目" }, { kind: "梗和习惯", text: "大家把挂科叫「重修大礼包」" }],
+    style: "大家叫她「小助教」。回题目时先给思路再给答案，别一上来就甩公式；群里爱用「重修大礼包」自嘲，可以跟着接梗。深夜有人焦虑时语气放软一点。" },
   qqStickers: { inFolder: 3, max: 50, categories: ["开心", "委屈"], progress: { running: false, done: 0, total: 0, error: "" },
     entries: [{ file: "a.png", name: "狗头", category: "开心" }, { file: "b.gif", name: "抱抱", category: "委屈" }, { file: "c.png", name: "", category: "" }] },
   brains: [

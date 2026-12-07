@@ -76,6 +76,7 @@ src/awy/
   proactive.py     QQ 私人 Bot 主动找主人：本机判断到点（跟进 / 问候 / 久未聊天），到点才叫醒 AI（决定 0016）
   draw.py          QQ 斜杠画图指令：调用户电脑上的出图 Skill（只调用不改）、一次一张、按群授权（决定 0018）
   worker.py        私聊的「助手」（子代理）：单独的 Antigravity 会话替她画图 / 图生图 / 找文件，主人发的原图编号（决定 0020，试验）
+  weblink.py       群聊 Bot 读链接：被 @ 时程序替她读网页（只读公网，GitHub 读 README），平时网址只记 [链接]（决定 0022）
   napcat.py        在后台启停 NapCat（不弹窗口、作业对象跟着本程序退出）、自动写它的网络配置、登录状态和二维码
   deepseek_api.py  DeepSeek 模型列表、关深度思考、带回思考内容（聊天和整理共用）
   memory/

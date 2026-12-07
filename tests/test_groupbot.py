@@ -222,6 +222,13 @@ def test_core_digest_goes_to_personal_memory_one_way(monkeypatch):
         c.post("/api/qq/groups/toggle", json={"id": G2, "on": True})
         assert core.settings.qq_groups == [G1, G2]
         assert c.get(f"/api/qq/groups/{G1}/memory").json()["facts"] == []
+        # 人设微调、读链接（决定 0022）：主人能看能改；开关和上限
+        m = c.post(f"/api/qq/groups/{G1}/style", json={"style": "爱接梗"}).json()
+        assert m["style"] == "爱接梗" and m["styleBy"] == "owner" and m["styleMax"] == groupbot.MAX_STYLE
+        assert c.get(f"/api/qq/groups/{G1}/memory").json()["style"] == "爱接梗"
+        assert c.post("/api/qq", json={"groupReadLimit": -1}).status_code == 400
+        st = c.post("/api/qq", json={"groupReadLimit": 0, "groupReadLinks": False, "groupStyle": False}).json()["group"]
+        assert st["readLimit"] == 0 and st["readLinks"] is False and st["style"] is False
         c.post(f"/api/qq/groups/{G1}/clear")
         assert not (paths.groups_dir() / G1).exists()
     finally:
@@ -455,10 +462,10 @@ def test_group_reads_images_in_quoted_message(env):
     got = []
     gb.brain = lambda gid, full, delta, images=None: got.append((full, images)) or answers["text"]
     gb.fetch_image = lambda url: url.encode() if "qq.com" in url else None
-    s.qq_group_cooldown = 0
+    s.qq_group_cooldown, s.qq_group_read_links = 0, False
     bridge.handle(gmsg(G1, ALICE, "你猜这是谁", 2, at=BOT, reply=1913174188))
     gb.respond(gb.q.get_nowait())
-    assert got[-1][1] == [] and not [b for p, b in nap.calls if p == "get_msg"]   # 看图没开：不去要那条消息
+    assert got[-1][1] == [] and not [b for p, b in nap.calls if p == "get_msg"]   # 看图、读链接都没开：不去要那条消息
     s.qq_group_receive_images = True
     bridge.handle(gmsg(G1, ALICE, "你猜这是谁", 3, at=BOT, reply=1913174188))
     gb.respond(gb.q.get_nowait())

@@ -54,6 +54,8 @@ AGENT_ON_REPLY = "（助手打开了：私聊里让她画图、改图、找文�
 AGENT_OFF_REPLY = "（助手关掉了：她不会再交活；正在做的那件，后面的操作会被拦下）"
 MAX_QQ_IMAGES = 4             # 一次最多看几张图（和程序里发图一样）
 MAX_IMAGE_DOWNLOAD = 8_000_000
+MAX_FORWARD_LINES = 300       # 聊天记录（合并转发）最多展开多少条
+MAX_FORWARD_CHARS = 30_000    # ……最多多少字
 IMAGE_HOSTS = (".qq.com", ".qq.com.cn", ".qpic.cn", ".gtimg.cn", ".qlogo.cn")   # QQ 的图片只从腾讯的图床下载
 POKE_TEXT = "（戳了戳你）"
 QQ_ID_RE = re.compile(r"[1-9]\d{4,11}")
@@ -94,8 +96,68 @@ def _unescape(s: str) -> str:
     return s.replace("&#91;", "[").replace("&#93;", "]").replace("&#44;", ",").replace("&amp;", "&")
 
 
+def card_info(seg_data: dict) -> dict | None:
+    """QQ 的分享卡片（json 消息段，比如从 App 分享的网页、小程序）→ {"title", "desc", "url"}。看不懂返回 None。"""
+    raw = seg_data.get("data")
+    try:
+        d = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    found: dict[str, str] = {}
+
+    def walk(v: object) -> None:
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if isinstance(x, str) and x.strip():
+                    key = k.lower()
+                    if key in ("qqdocurl", "jumpurl", "url") and x.startswith(("http://", "https://")):
+                        found.setdefault("url_" + key, x.strip())
+                    elif key in ("title", "desc") and key not in found:
+                        found[key] = x.strip()
+                else:
+                    walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk(d.get("meta") or {})
+    url = found.get("url_qqdocurl") or found.get("url_jumpurl") or found.get("url_url") or ""
+    title = found.get("title") or str(d.get("prompt") or "").strip()
+    if not (title or url):
+        return None
+    return {"title": title[:80], "desc": found.get("desc", "")[:200], "url": url}
+
+
+def card_label(info: dict) -> str:
+    """[分享：标题｜简介 网址]。网址也写上：私聊里她能把链接交给助手；群聊里 weblink.mask 会把它换成 [链接]。"""
+    words = "｜".join(x for x in (info["title"], info["desc"][:60]) if x)
+    url = f" {info['url']}" if info.get("url") else ""
+    return f"[分享：{words}{url}]" if words or url else "[分享]"
+
+
+def message_links(segs: object) -> list[str]:
+    """一条消息里的网址：文字里的、分享卡片里的（去重，按顺序）。"""
+    from awy.weblink import find_links
+    out: list[str] = []
+    for seg in segs if isinstance(segs, list) else []:
+        if not isinstance(seg, dict):
+            continue
+        data = seg.get("data") or {}
+        if seg.get("type") == "text":
+            links = find_links(str(data.get("text", "")))
+        elif seg.get("type") == "json":
+            info = card_info(data)
+            links = [info["url"]] if info and info["url"] else []
+        else:
+            links = []
+        out += [u for u in links if u not in out]
+    return out
+
+
 def message_parts(ev: dict, with_images: bool = True) -> tuple[str, list[str]]:
-    """一条消息事件 → (给 AI 看的文字, 图片地址)。with_images=False 时图片写成 [图片] / [表情包]。"""
+    """一条消息事件 → (给 AI 看的文字, 图片地址)。with_images=False 时图片写成 [图片] / [表情包]。
+    分享卡片写成 [分享：标题｜简介]（看不懂的写 [卡片]）。"""
     msg = ev.get("message")
     urls: list[str] = []
     if isinstance(msg, list):
@@ -114,6 +176,8 @@ def message_parts(ev: dict, with_images: bool = True) -> tuple[str, list[str]]:
                 urls.append(str(data["url"]))
             elif kind == "image":
                 parts.append("[表情包]" if str(data.get("sub_type")) == "1" else "[图片]")
+            elif kind == "json" and (info := card_info(data)):
+                parts.append(card_label(info))
             else:
                 parts.append(f"[{_SEG_NAMES.get(str(kind), str(kind))}]")
         return "".join(parts).strip(), urls
@@ -275,8 +339,10 @@ class QQBridge:
             return   # 画图指令：交给画图，不交给聊天
         if self.proactive is not None:
             self.proactive.owner_spoke()   # 上一条主动消息算回了
+        forwards = [seg.get("data") or {} for seg in ev.get("message") or []
+                    if isinstance(ev.get("message"), list) and isinstance(seg, dict) and seg.get("type") == "forward"]
         if text or urls:
-            self._add({"id": ev.get("message_id"), "text": text, "urls": urls[:MAX_QQ_IMAGES]})
+            self._add({"id": ev.get("message_id"), "text": text, "urls": urls[:MAX_QQ_IMAGES], "forwards": forwards})
 
     def _agent_command(self, text: str, s: Settings) -> bool:
         """主人私聊发 /open-agent、/close-agent（或 /打开助手、/关闭助手）：开关「助手」（决定 0020）。是指令返回 True。"""
@@ -376,10 +442,49 @@ class QQBridge:
                             labels.append(f"[图#{n}]")
                 if labels:
                     text += "\n" + " ".join(labels)
-                self.process(text.strip(), images)
+                extra = "\n\n".join(self.expand_forward(d) for p in batch for d in p.get("forwards") or [])
+                self.process(text.strip(), images, extra)
             except Exception as e:   # 不让一条消息的问题把整个 QQ 收发停掉
                 log.exception("处理 QQ 消息出错")
                 self.last_error = str(e)[:200]
+
+    def forward_nodes(self, data: dict) -> list[dict]:
+        """一份聊天记录（合并转发）里的每一条：消息段里带着就直接用，没带就问 NapCat（get_forward_msg）。"""
+        nodes = data.get("content")
+        if not isinstance(nodes, list) and data.get("id"):
+            try:
+                r = self.call("get_forward_msg", {"id": str(data["id"])}, timeout=15) or {}
+            except (httpx.HTTPError, RuntimeError, ValueError) as e:
+                log.info("聊天记录没展开：%s", e)
+                return []
+            nodes = r.get("messages", r.get("message"))
+        return [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
+
+    def expand_forward(self, data: dict, depth: int = 0) -> str:
+        """聊天记录 → 「昵称：内容」一行一条（里面再套的聊天记录展开一层）。展开不了返回一句说明。"""
+        nodes = self.forward_nodes(data)
+        if not nodes:
+            return "[聊天记录：没展开（可能太旧或者 NapCat 没拿到）]"
+        lines: list[str] = []
+        size = 0
+        for i, n in enumerate(nodes):
+            if n.get("type") == "node" and isinstance(n.get("data"), dict):   # 另一种写法：{"type": "node", "data": {...}}
+                n = n["data"]
+            sender = n.get("sender") if isinstance(n.get("sender"), dict) else {}
+            name = str(sender.get("card") or sender.get("nickname") or n.get("nickname") or sender.get("user_id") or "?")[:30]
+            segs = n.get("message") if isinstance(n.get("message"), list) else n.get("content")
+            segs = segs if isinstance(segs, list) else []
+            line = message_parts({"message": segs}, with_images=False)[0] or str(n.get("raw_message") or "")
+            line = f"{'  ' * depth}{name}：{line}"
+            for seg in segs:
+                if isinstance(seg, dict) and seg.get("type") == "forward" and depth < 1:
+                    line += "\n" + self.expand_forward(seg.get("data") or {}, depth + 1)
+            if len(lines) >= MAX_FORWARD_LINES or size + len(line) > MAX_FORWARD_CHARS:
+                lines.append(f"{'  ' * depth}……（后面还有 {len(nodes) - i} 条，太长没展开）")
+                break
+            lines.append(line)
+            size += len(line)
+        return f"{'  ' * depth}[聊天记录，共 {len(nodes)} 条]\n" + "\n".join(lines)
 
     def fetch_image(self, url: str) -> bytes | None:
         """主人发的图：只从腾讯的图床下（不跟随跳转），最大 8 MB，转成 JPEG。失败返回 None。"""
@@ -410,7 +515,8 @@ class QQBridge:
             log.warning("QQ 图片没下载下来：%s", e)
             return None
 
-    def process(self, text: str, images: list[bytes] | None = None) -> None:
+    def process(self, text: str, images: list[bytes] | None = None, extra: str = "") -> None:
+        """extra：程序展开的东西（聊天记录），附在这一轮后面交给她；不算主人说的话。"""
         s = self.get_settings()
         images = images or []
         if not text and not images:
@@ -425,7 +531,7 @@ class QQBridge:
         try:
             self.typing(s.qq_owner)
             try:
-                answer = self.reply_fn(text, images)
+                answer = self.reply_fn(text, images, extra) if extra else self.reply_fn(text, images)
             except Exception as e:
                 log.exception("QQ 消息交给 AI 时出错")
                 answer = ERROR_REPLY.format(e=str(e)[:200])

@@ -602,7 +602,8 @@ class WebApi:
                               ("groupDigest", "qq_group_digest"), ("groupReceiveImages", "qq_group_receive_images"),
                               ("groupPoke", "qq_group_poke"), ("groupSendImages", "qq_group_send_images"),
                               ("groupCommands", "qq_group_commands"), ("draw", "qq_draw"), ("groupDraw", "qq_group_draw"),
-                              ("fullAccess", "qq_full_access")):
+                              ("fullAccess", "qq_full_access"), ("groupStyle", "qq_group_style"),
+                              ("groupReadLinks", "qq_group_read_links")):
                 if key in body:
                     changes[name] = bool(body[key])
             from awy.proactive import parse_hhmm
@@ -627,7 +628,7 @@ class WebApi:
             for key, name, lo, hi in (("idleHours", "qq_idle_hours", 1, 72), ("proactiveMax", "qq_proactive_max", 0, 20),
                                       ("groupDailyLimit", "qq_group_daily_limit", 0, 1000), ("groupCooldown", "qq_group_cooldown", 0, 3600),
                                       ("groupKeepMonths", "qq_group_keep_months", 0, 60), ("groupMaxFacts", "qq_group_max_facts", 10, 200),
-                                      ("drawDaily", "qq_draw_daily", 0, 100)):
+                                      ("drawDaily", "qq_draw_daily", 0, 100), ("groupReadLimit", "qq_group_read_limit", 0, 1_000_000)):
                 if key in body:
                     n = body[key]
                     if isinstance(n, bool) or not isinstance(n, int) or not lo <= n <= hi:
@@ -789,7 +790,9 @@ class WebApi:
         if not groupbot.is_gid(gid):
             return JSONResponse({"error": t("群号不对")}, status_code=400)
         mem = await run_in_threadpool(groupbot.load_memory, gid)
-        return JSONResponse({"facts": mem["facts"], "organizedTo": mem.get("organizedTo", ""), "name": mem.get("name", gid)})
+        return JSONResponse({"facts": mem["facts"], "organizedTo": mem.get("organizedTo", ""), "name": mem.get("name", gid),
+                             "style": str(mem.get("style") or ""), "styleUpdated": mem.get("styleUpdated", ""),
+                             "styleBy": mem.get("styleBy", ""), "styleMax": groupbot.MAX_STYLE})
 
     async def qq_group_action(self, request: Request) -> Response:
         """organize：现在整理这个群的记忆（要点照样单向放进个人记忆）；clear：删掉这个群的记忆和群聊记录；
@@ -808,6 +811,9 @@ class WebApi:
         elif action == "open":   # 界面上的「让她回来」= 主人在群里发 /open（不在群里说话）
             await run_in_threadpool(self.core.groupbot.state.fully_open, gid)
             return await self.qq_groups(request)
+        elif action == "style":   # 主人看过、改过的人设微调（空 = 清空，下次整理从头养）
+            body = await request.json()
+            await run_in_threadpool(groupbot.set_style, gid, str(body.get("style") or ""))
         else:
             return JSONResponse({"error": "unknown"}, status_code=404)
         return await self.qq_group_memory(request)

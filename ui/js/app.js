@@ -595,47 +595,59 @@
   };
   render["qq-group"] = function (st) {
     return head(T("群聊 Bot"), T("在你勾选的群里，被 @ 或有人回复她时说话。用单独的人设和每个群自己的记忆，读不到你的私人记忆。")) +
-      '<section class="card section" data-sketch><div id="qq-box" data-view="group">' + qqGroupBox(st) + "</div></section>" +
+      '<div id="qq-box" data-view="group">' + qqGroupBox(st) + "</div>" +
       '<section class="card section" data-sketch><h2 style="margin-bottom:4px">' + T("群") + '</h2><div id="qq-groups"><p class="small">' + T("正在读取…") + "</p></div></section>";
   };
+  // 群聊 Bot 页按事情分成几张卡片；要打字的卡片各有自己的保存按钮，改了没存时亮起来
+  function saveCardBtn() {
+    return '<div class="avatar-row"><button class="btn primary card-save" data-sketch data-act="qq-group-save">' + ico("check") + T("保存") + "</button></div>";
+  }
   function qqGroupBox(st) {
-    if (!st) return '<p class="small">' + T("正在读取…") + "</p>";
-    var g = st.group || {}, h = "";
-    if (!st.enabled) h += '<p class="small" style="color:var(--warm)">' + T("QQ 私人 Bot 还没打开：在「连接」里打开。群聊 Bot 用的是同一个小号。") + "</p>";
-    h += phoneField(T("群聊 Bot"), sw("qqt-groupEnabled", g.enabled, T("打开群聊 Bot")),
-      T("只管下面勾选的群；没勾的群的消息照旧直接丢掉，不存也不交给 AI。不会主动说自己是 AI，有人认真问时也不会说谎说自己是真人。"));
-    h += phoneField(T("人设"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><textarea class="textarea" id="qq-group-persona" rows="3" placeholder="' +
-      esc(T("空着就是默认：一个普通群友，性格温和、有点幽默，说话自然简短。")) + '">' + esc(g.persona || "") + "</textarea></span>",
-      T("和私人 Bot 的人设分开。写她在群里是什么样的人、怎么说话。"));
-    var brains = [["", T("和私人 Bot 用同一个 AI")], ["antigravity", "Google Antigravity"], ["deepseek", "DeepSeek API"]];
-    h += phoneField(T("群里用哪个 AI"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><select class="input" id="qq-group-brain">' +
-      brains.map(function (b) { return '<option value="' + b[0] + '"' + (b[0] === (g.brain || "") ? " selected" : "") + ">" + esc(b[1]) + "</option>"; }).join("") + "</select></span>",
-      T("只是选用哪个 AI 模型（比如都用 Antigravity 的订阅额度）；人设、会话、记忆都和私人 Bot 分开。Antigravity 每个群一个单独的会话，不带你的记忆工具。"));
-    var numIn = function (id, v, max) {
-      return '<span class="input-wrap" data-sketch data-sketch-tone="soft" style="width:100px"><input class="input" type="number" id="' + id + '" min="0" max="' + max + '" value="' + esc(v) + '"></span>';
+    if (!st) return '<section class="card section" data-sketch><p class="small">' + T("正在读取…") + "</p></section>";
+    var g = st.group || {}, top = "";
+    if (!st.enabled) top += '<p class="small" style="color:var(--warm)">' + T("QQ 私人 Bot 还没打开：在「连接」里打开。群聊 Bot 用的是同一个小号。") + "</p>";
+    if (g.lastError) top += '<p class="small" style="color:var(--warm)">' + esc(g.lastError) + "</p>";
+    var numIn = function (id, v, max, w) {
+      return '<span class="input-wrap" data-sketch data-sketch-tone="soft" style="width:' + (w || 100) + 'px"><input class="input" type="number" id="' + id + '" min="0" max="' + max + '" value="' + esc(v) + '"></span>';
     };
-    h += phoneField(T("每个群每天最多回"), numIn("qq-group-limit", g.dailyLimit, 1000), T("用完了就不说话（不会在群里说「次数用完了」）。"));
-    h += phoneField(T("同一个人连着叫"), '<div class="avatar-row">' + numIn("qq-group-cool", g.cooldown, 3600) + '<span class="small">' + T("秒内只理一次") + "</span></div>",
-      T("防止有人一直 @ 她刷你的额度。"));
-    h += '<div class="avatar-row"><button class="btn primary" data-sketch data-act="qq-group-save">' + ico("check") + T("保存这几项") + "</button></div>";
-    h += phoneField(T("主人"), st.owner ?
-      '<p class="small">' + T("她认得你的主号 {qq}：你在群里说话会标成「主人」，你叫她不受冷却限制。", { qq: '<span class="mono">' + esc(st.owner) + "</span>" }) + "</p>" :
-      '<p class="small" style="color:var(--warm)">' + T("还没填主人的 QQ 号：在「私人 Bot」里填，她才认得你。") + "</p>",
-      T("群里管她的指令（/close、/silence 这些）和画图指令在左边「QQ 指令」里；看图、表情包、戳一戳这些在「QQ 工具 → 群聊工具」里。"));
-    h += phoneField(T("写进你的记忆"), sw("qqt-groupDigest", g.digest, T("群里和你有关的要点，整理进你的记忆")),
-      T("单向：每次整理记忆时，各群先整理自己的记忆，再把「你可能想知道的事」交给你的记忆。群聊 Bot 永远读不到你的记忆。"));
-    h += '<h3 class="qq-h3">' + T("群聊记忆") + "</h3>";
-    h += phoneField(T("放在哪"), '<div><p class="small mono">' + esc(g.dir || "") + "</p>" +
-      '<div class="avatar-row qq-nc-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-folder">' + ico("folder") + T("换文件夹") + "</button>" +
-      (g.customDir ? '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-folder-reset">' + ico("undo") + T("搬回默认位置") + "</button>" : "") +
-      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-export">' + ico("download") + T("导出") + "</button></div></div>",
-      T("换文件夹时会把所有群的记忆和记录整个搬过去（在你选的位置里建一个「AlwaysWithYou-QQ群聊记忆」）。导出是一个压缩包，放在「文档」里，每个群一份看得懂的记忆，隐私会打码。"));
-    h += phoneField(T("群聊记录留多久"), '<div class="avatar-row">' + numIn("qq-group-keep", g.keepMonths, 60) + '<span class="small">' + T("个月（0 = 一直留）") + "</span></div>",
-      T("群里人多、消息多的话占地方。超过的记录会删掉，整理好的记忆清单不删。改短后点「保存这几项」会马上清理。"));
-    h += phoneField(T("每个群的记忆上限"), '<div class="avatar-row">' + numIn("qq-group-maxfacts", g.maxFacts, 200) + '<span class="small">' + T("条（10~200）") + "</span></div>",
-      T("满了以后，整理时删掉最旧、最不重要的。上限越大，每次在群里说话带的记忆越多，也越费额度。"));
-    h += '<div class="avatar-row"><button class="btn primary" data-sketch data-act="qq-group-save">' + ico("check") + T("保存这几项") + "</button></div>";
-    if (g.lastError) h += '<p class="small" style="color:var(--warm)">' + esc(g.lastError) + "</p>";
+    var unit = function (input, text) { return '<div class="avatar-row">' + input + '<span class="small">' + text + "</span></div>"; };
+    // 1. 开关、主人、单向门
+    var c1 = top + phoneField(T("主人"), st.owner ?
+        '<p class="small">' + T("她认得你的主号 {qq}：你在群里说话会标成「主人」，你叫她不受冷却限制。", { qq: '<span class="mono">' + esc(st.owner) + "</span>" }) + "</p>" :
+        '<p class="small" style="color:var(--warm)">' + T("还没填主人的 QQ 号：在「私人 Bot」里填，她才认得你。") + "</p>",
+        T("群里管她的指令（/close、/silence 这些）和画图指令在左边「QQ 指令」里；看图、表情包、戳一戳、读链接在「QQ 工具 → 群聊工具」里。")) +
+      phoneField(T("写进你的记忆"), sw("qqt-groupDigest", g.digest, T("群里和你有关的要点，整理进你的记忆")),
+        T("单向：各群先整理自己的记忆，再把「你可能想知道的事」交给你的记忆。群聊 Bot 永远读不到你的记忆。"));
+    var h = cmdCard(T("群聊 Bot"), T("只管下面勾选的群；没勾的群的消息直接丢掉，不存也不交给 AI。不主动说自己是 AI，有人认真问也不说谎说自己是真人。"),
+      c1, sw("qqt-groupEnabled", g.enabled, T("打开群聊 Bot")));
+    // 2. 她是谁：人设、人设微调、用哪个 AI
+    var brains = [["", T("和私人 Bot 用同一个 AI")], ["antigravity", "Google Antigravity"], ["deepseek", "DeepSeek API"]];
+    h += cmdCard(T("她在群里是谁"), T("和私人 Bot 分开：人设、会话、记忆都是群聊自己的。"),
+      phoneField(T("人设"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><textarea class="textarea" id="qq-group-persona" rows="3" placeholder="' +
+        esc(T("空着就是默认：一个普通群友，性格温和、有点幽默，说话自然简短。")) + '">' + esc(g.persona || "") + "</textarea></span>",
+        T("写她在群里是什么样的人、怎么说话。")) +
+      phoneField(T("人设微调"), sw("qqt-groupStyle", g.style, T("跟着群聊慢慢养成每个群自己的说话习惯")),
+        T("整理群记忆时她顺带写一段（500 字以内），每个群各养各的。上面的人设优先；某一个人单独要她改的不采纳。在下面每个群的「看记忆」里能看、能改、能清空。")) +
+      phoneField(T("群里用哪个 AI"), '<span class="input-wrap" data-sketch data-sketch-tone="soft"><select class="input" id="qq-group-brain">' +
+        brains.map(function (b) { return '<option value="' + b[0] + '"' + (b[0] === (g.brain || "") ? " selected" : "") + ">" + esc(b[1]) + "</option>"; }).join("") + "</select></span>",
+        T("Antigravity 每个群一个单独的会话，不带你的记忆工具。")) + saveCardBtn());
+    // 3. 额度：回复上限、冷却、读链接
+    h += cmdCard(T("额度"), T("防止有人刷你的额度。"),
+      phoneField(T("每个群每天最多回"), numIn("qq-group-limit", g.dailyLimit, 1000), T("用完了就不说话（不会在群里说「次数用完了」）。")) +
+      phoneField(T("同一个人连着叫"), unit(numIn("qq-group-cool", g.cooldown, 3600), T("秒内只理一次")), T("你自己不受这个限制。")) +
+      phoneField(T("读链接最多给她"), unit(numIn("qq-group-readlimit", g.readLimit, 1e6, 120), T("字 / 个（0 = 不限）")),
+        T("有人 @ 她时，程序替她打开链接，每个网页最多给她这么多字。大仓库要总结可以调大或填 0，读得越多越费额度。")) + saveCardBtn());
+    // 4. 群聊记忆放哪、留多久、多少条
+    h += cmdCard(T("群聊记忆"), T("每个群一份，整理记忆时一起整理。"),
+      phoneField(T("放在哪"), '<div><p class="small mono">' + esc(g.dir || "") + "</p>" +
+        '<div class="avatar-row qq-nc-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-folder">' + ico("folder") + T("换文件夹") + "</button>" +
+        (g.customDir ? '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-folder-reset">' + ico("undo") + T("搬回默认位置") + "</button>" : "") +
+        '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-export">' + ico("download") + T("导出") + "</button></div></div>",
+        T("换文件夹时会把所有群的记忆和记录整个搬过去（在你选的位置里建一个「AlwaysWithYou-QQ群聊记忆」）。导出是一个压缩包，放在「文档」里，隐私会打码。")) +
+      phoneField(T("群聊记录留多久"), unit(numIn("qq-group-keep", g.keepMonths, 60), T("个月（0 = 一直留）")),
+        T("超过的记录会删掉，整理好的记忆不删。改短后保存会马上清理。")) +
+      phoneField(T("每个群的记忆上限"), unit(numIn("qq-group-maxfacts", g.maxFacts, 200), T("条（10~200）")),
+        T("满了以后，整理时删掉最旧、最不重要的。上限越大越费额度。")) + saveCardBtn());
     return h;
   }
   function groupsLoad() {
@@ -674,14 +686,26 @@
       return '<li><span class="small">' + esc(f.kind || "") + "</span> " + esc(f.text) + "</li>";
     }).join("") + "</ul>" + (d.organizedTo ? '<p class="small">' + T("整理到 {t}", { t: esc(String(d.organizedTo).replace("T", " ").slice(0, 16)) }) + "</p>" : "")
       : '<p class="small">' + T("还没有记忆：群里有消息以后，下次整理记忆时会整理，也可以点「现在整理」。") + "</p>";
+    // 人设微调（决定 0022）：她在这个群里养成的说话习惯，主人能看、能改、能清空
+    var when = d.styleUpdated ? String(d.styleUpdated).replace("T", " ").slice(0, 16) : "";
+    el.innerHTML += '<div class="grp-style"><p class="small"><b>' + T("她在这个群里的说话习惯（人设微调）") + "</b>" +
+      (when ? " · " + (d.styleBy === "owner" ? T("你 {t} 改的", { t: esc(when) }) : T("她 {t} 整理时写的", { t: esc(when) })) : "") + "</p>" +
+      '<span class="input-wrap" data-sketch data-sketch-tone="soft"><textarea class="textarea" id="grp-style-' + esc(gid) + '" rows="4" maxlength="' + (d.styleMax || 500) +
+      '" placeholder="' + esc(T("还没有：整理群记忆时她会自己写；也可以你先写几句。")) + '">' + esc(d.style || "") + "</textarea></span>" +
+      '<div class="avatar-row qq-nc-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-style-save" data-id="' + esc(gid) + '">' + ico("check") + T("保存说话习惯") + "</button>" +
+      '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-grp-style-clear" data-id="' + esc(gid) + '">' + ico("undo") + T("清空，重新养") + "</button></div></div>";
+    Sketch.init(el);
   }
   function groupAct(act, b) {
     var gid = b.getAttribute("data-id");
     if (act === "qq-group-save") {
       var el = function (id) { return document.getElementById(id); }, num = function (id) { var n = parseInt(el(id).value, 10); return isNaN(n) ? 0 : n; };
       A.post("/api/qq", { groupPersona: el("qq-group-persona").value, groupBrain: el("qq-group-brain").value,
-        groupDailyLimit: num("qq-group-limit"), groupCooldown: num("qq-group-cool"),
-        groupKeepMonths: num("qq-group-keep"), groupMaxFacts: num("qq-group-maxfacts") }).then(function (st) { qqShow(st); groupsLoad(); toast(T("已保存")); }, fail);
+        groupDailyLimit: num("qq-group-limit"), groupCooldown: num("qq-group-cool"), groupReadLimit: num("qq-group-readlimit"),
+        groupKeepMonths: num("qq-group-keep"), groupMaxFacts: num("qq-group-maxfacts") }).then(function (st) {
+        qqShow(st); groupsLoad(); toast(T("已保存"));
+        document.querySelectorAll(".card-save.dirty").forEach(function (x) { x.classList.remove("dirty"); });
+      }, fail);
     }
     if (act === "qq-grp-folder" || act === "qq-grp-folder-reset") {
       var go4 = act === "qq-grp-folder-reset" ? ask(T("把群聊记忆搬回默认位置？"), "<p>" + T("会把所有群的记忆和记录搬回程序的数据文件夹。") + "</p>") : Promise.resolve(true);
@@ -699,7 +723,16 @@
       A.post("/api/qq/groups/export").then(function (r) { b.disabled = false; toast(r.message); }, function (e) { b.disabled = false; fail(e); });
     }
     if (act === "qq-grp-open") A.post("/api/qq/groups/" + gid + "/open").then(function (d) { groupsShow(d); toast(T("她回来了")); }, fail);
-    if (act === "qq-grp-mem") A.get("/api/qq/groups/" + gid + "/memory").then(function (d) { groupMemShow(gid, d); }, fail);
+    if (act === "qq-grp-mem") (LIVE ? A.get("/api/qq/groups/" + gid + "/memory") : Promise.resolve(M.qqGroupMemory)).then(function (d) { groupMemShow(gid, d); }, fail);
+    if (act === "qq-grp-style-save" || act === "qq-grp-style-clear") {
+      var clear = act === "qq-grp-style-clear";
+      (clear ? ask(T("清空这个群的说话习惯？"), "<p>" + T("清空后，下次整理群记忆时她从头开始养。人设本身不受影响。") + "</p>") : Promise.resolve(true)).then(function (ok) {
+        if (!ok) return;
+        var box = document.getElementById("grp-style-" + gid), style = clear ? "" : (box ? box.value : "");
+        if (!LIVE) { toast(T("已保存")); return; }
+        A.post("/api/qq/groups/" + gid + "/style", { style: style }).then(function (d) { groupMemShow(gid, d); toast(clear ? T("已清空") : T("已保存")); }, fail);
+      });
+    }
     if (act === "qq-grp-org") {
       b.disabled = true; toast(T("正在整理这个群的记忆……"));
       A.post("/api/qq/groups/" + gid + "/organize").then(function (d) { b.disabled = false; groupMemShow(gid, d); toast(T("整理好了")); }, function (e) { b.disabled = false; fail(e); });
@@ -1117,6 +1150,8 @@
     if (!g.enabled) h += '<p class="small" style="color:var(--warm)">' + T("群聊 Bot 还没打开：在「QQ 连接 → 群聊 Bot」里打开。") + "</p>";
     h += phoneField(T("看图片"), sw("qqt-groupReceiveImages", g.receiveImages, T("叫她的那条消息里的图片交给她看")),
       T("只看 @ 她、回复她那一条里的图，别的群消息里的图不看。看图比看文字费额度。"));
+    h += phoneField(T("读链接"), sw("qqt-groupReadLinks", g.readLinks, T("有人 @ 她时，程序替她打开链接")),
+      T("群里的网址平时只记成 [链接]。有人 @ 她时带着链接、或引用一条带链接（分享卡片也算）的消息再 @ 她，程序才去读网页交给她；GitHub 仓库读简介、README 和文件列表。只读公网，本机和局域网地址不去。每个网页给她多少字在「群聊 Bot」里设。"));
     h += phoneField(T("表情包"), sw("qqt-groupStickers", g.stickers, T("群里也发表情包")), T("用「私聊工具」里的表情包文件夹。"));
     h += phoneField(T("戳一戳"), sw("qqt-groupPoke", g.poke, T("群里戳一戳")),
       T("她可以戳叫她的人；有人在群里戳她，也算叫她（和被 @ 一样有冷却、算次数）。"));
@@ -1376,6 +1411,7 @@
       return;
   }
   function qqAct(act, b) {
+    if (!LIVE && /^qq-grp-(mem|style)/.test(act)) { groupAct(act, b); return; }   // 预览：看记忆和说话习惯用假数据
     if (!LIVE) { toast(T("（预览演示）这里会保存设置、生成访问密码或测试连接")); return; }
     if (act === "qq-toggle") {
       var on = !!(qqShow.last && qqShow.last.enabled);
@@ -2005,6 +2041,9 @@
   var veilTimer = 0, glassVeilTimer = {};
   document.addEventListener("input", function (e) {
     updateDirty();
+    var cardEl = e.target.closest && !/^qqt-/.test(e.target.id || "") ? e.target.closest(".cmd-card") : null;   // 卡片里改了没存：那张卡的保存按钮亮起来
+    var cardBtn = cardEl && cardEl.querySelector(".card-save");
+    if (cardBtn) cardBtn.classList.add("dirty");
     if (e.target.id === "wall-veil") {
       prefs.cache.veil = e.target.value; applyWallpaper();
       clearTimeout(veilTimer); veilTimer = setTimeout(function () { prefs.set("veil", e.target.value); }, 400);

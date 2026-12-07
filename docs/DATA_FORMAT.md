@@ -131,8 +131,10 @@ Markdown。第一行 `# 电脑活动摘要 <开始> – <结束>`，然后是总
 ## 群聊 Bot（决定 0017）
 
 ```
-groups/<群号>/memory.json            {"name", "facts": [{"kind": 群友|群里的事|梗和习惯, "text"}], "organizedTo", "updated"}
+groups/<群号>/memory.json            {"name", "facts": [{"kind": 群友|群里的事|梗和习惯, "text"}], "organizedTo", "updated",
+                                      "style"?（人设微调：她在这个群的说话习惯，≤500 字）, "styleUpdated"?, "styleBy"?: ai|owner}（0022）
 groups/<群号>/log/<YYYY-MM-DD>.jsonl  每行 {"ts"（到微秒）, "uid", "name", "text", "mid", "reply"?, "bot"?}
+                                     （text 里的网址存成 [链接]，分享卡片存成 [分享：标题｜简介 [链接]]，0022 起）
 agents/qq/group_state.json           {"closed": [群号], "fully": [群号], "silence": {群号: 安静到的时间戳}}
                                      （主人的 /close、/fully close、/silence，不进备份）
 agents/qq/draw_usage.json            {"day", "counts": {QQ 号: 今天画了几张}}（主人不算，不进备份）

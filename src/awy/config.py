@@ -127,11 +127,14 @@ class Settings:
     qq_group_dir: str = ""               # 群聊记忆放哪（空 = 数据目录里的 groups）；换的时候整个搬过去
     qq_group_keep_months: int = 3        # 群聊记录留几个月（0 = 一直留）；记忆清单不受影响
     qq_group_max_facts: int = 40         # 每个群的记忆最多几条（满了整理时删最旧、最不重要的）
+    qq_group_style: bool = True          # 人设随群聊微调：整理群记忆时顺带写「在这个群里的说话习惯」（决定 0022）
+    qq_group_read_limit: int = 20000     # 群里读链接 / 网页，每个最多给她多少字（0 = 不限）
     # 群聊 Bot 的工具（「QQ 工具 → 群聊工具」，每样单独开关，默认关）；表情包 / 发图片用私聊工具里选的同一个文件夹
     qq_group_receive_images: bool = False   # 叫她的那条消息里的图片交给她看
     qq_group_poke: bool = False             # 群里戳一戳（她戳叫她的人；有人在群里戳她也算叫她）
     qq_group_send_images: bool = False      # 群里也能从发图文件夹里发图（群友都看得到）
     qq_group_commands: bool = True          # 主人在群里的 /close /open /silence /fully close /fully open
+    qq_group_read_links: bool = True        # 引用一条带链接的消息并 @ 她（或 @ 她时带着链接）：程序读网页交给她（决定 0022）
     # QQ 上画图（draw.py，决定 0018）：调用户自己的出图 Skill（只调用、不改），默认关
     qq_draw: bool = False                   # 私聊里主人能用
     qq_group_draw: bool = False             # 群里：主人，和主人在这个群授权的人

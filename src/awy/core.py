@@ -116,8 +116,8 @@ class Core:
         # 「陪我聊聊」和 QQ 私人 Bot 共用一个（同一段对话、同一个 Antigravity 进程）
         self.chat = ChatService(self.read_ops, self.settings)
         self.qq = QQBridge(lambda: self.settings,
-                           lambda text, images: self.chat.reply_text(text, via="qq", brain_id=self.settings.qq_brain or None,
-                                                                     images=images))
+                           lambda text, images, extra="": self.chat.reply_text(text, via="qq", brain_id=self.settings.qq_brain or None,
+                                                                               images=images, extra=extra))
         # 主动找主人（决定 0016）：程序到点才叫醒 AI；回复按 QQ 的回复方式发
         self.proactive = Proactive(lambda: self.settings, self._proactive_fire, self._proactive_can_send)
         self.qq.proactive = self.proactive
@@ -277,6 +277,7 @@ class Core:
                           "keepMonths": s.qq_group_keep_months, "maxFacts": s.qq_group_max_facts,
                           "receiveImages": s.qq_group_receive_images, "poke": s.qq_group_poke,
                           "sendImages": s.qq_group_send_images, "commands": s.qq_group_commands,
+                          "style": s.qq_group_style, "readLinks": s.qq_group_read_links, "readLimit": s.qq_group_read_limit,
                           "lastError": self.groupbot.last_error},
                 "draw": self.drawer.status()}
 

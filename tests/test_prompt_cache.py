@@ -70,6 +70,8 @@ def test_group_prompt_time_goes_after_transcript(data_dir, monkeypatch):
     gb.stickers = type("S", (), {"categories": lambda self: [], "pick": lambda self, q: None})()
     got = []
     gb.brain = lambda gid, full, delta, images=None: got.append(full) or "[不回]"
+    # 固定「今天」：群聊记录按今天的日期分文件，不固定的话过了 12-06 这天，前 30 条和后两条会落进不同日期的文件
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 6, 8, 59).astimezone())
     for i in range(30):
         groupbot.append_log("123456789", {"ts": f"2026-12-06T08:{i:02d}:00.000000+08:00", "uid": "30001", "name": "小明",
                                           "text": f"话{i}", "mid": str(i)})
@@ -85,3 +87,24 @@ def test_group_prompt_time_goes_after_transcript(data_dir, monkeypatch):
     head = first.split("\n\n---\n")[0]
     assert second.startswith(head)                                  # 第二次的群聊记录以第一次的为开头：能命中缓存
     assert gb.system_prompt("123456789") == gb.system_prompt("123456789")
+
+
+def test_group_deepseek_is_one_running_conversation(data_dir):
+    """2026-12-07 实测：DeepSeek 只认「和上一次请求开头一样」的部分，群聊原来每轮只命中系统提示（约 500 Token）。
+    现在每个群一段连续的对话：下一轮的请求 = 上一轮整段 + 她的回复 + 新消息。系统提示变了就重新开始。"""
+    s = Settings(qq_group_enabled=True, qq_groups=["123456789"], qq_group_brain="deepseek")
+    gb = groupbot.GroupBot(lambda: s, lambda *a, **k: {}, None)
+    gb.stickers = type("S", (), {"categories": lambda self: [], "pick": lambda self, q: None})()
+    sent = []
+    gb._deepseek = lambda messages, temperature, model="": sent.append([dict(m) for m in messages]) or f"回复{len(sent)}"
+    gb.brain("123456789", "全的1", "新的1")
+    gb.brain("123456789", "全的2", "新的2")
+    gb.brain("123456789", "全的3", "新的3", images=[b"JPEG"])
+    first, second, third = sent
+    assert [m["content"] for m in first[1:]] == ["全的1"]
+    assert second[:2] == first and second[2:] == [{"role": "assistant", "content": "回复1"}, {"role": "user", "content": "新的2"}]
+    assert third[:4] == second and isinstance(third[-1]["content"], list)        # 带图那轮：图只发这一次
+    assert gb.ds_conv["123456789"]["msgs"][-2] == {"role": "user", "content": "新的3"}  # 存进对话的只有文字
+    s.qq_group_persona = "换了人设"                                                  # 系统提示变了：重新开始
+    gb.brain("123456789", "全的4", "新的4")
+    assert len(sent[-1]) == 2 and sent[-1][1]["content"] == "全的4" and "换了人设" in sent[-1][0]["content"]

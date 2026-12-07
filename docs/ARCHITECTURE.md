@@ -119,9 +119,14 @@ QQ 小号（NapCat，本机）          本程序
   `qqtools.guide` 是写进系统提示的说明（`ChatService.extra_guide`），`StickerBook` 存在 `agents/qq/stickers.json`。
   界面：左边栏「QQ 连接」→ `#qq-conn` / `#qq-private` / `#qq-group`，NapCat 管理页 `#qq-napcat`（iframe）。
 - 群聊 Bot（`groupbot.py`，决定 0017）：`QQBridge.handle` 把勾选的群交给 `GroupBot.handle`（存记录、认 @ / 回复）→
-  `respond`（冷却、每群上限、`system_prompt` 只有规则 + 人设 + 群记忆）→ DeepSeek 一问 / `GroupAcp.ask`（每群一个会话，不接记忆工具）→
+  `respond`（冷却、每群上限、`system_prompt` 只有规则 + 人设 + 群记忆）→ DeepSeek 连续对话 `ds_conv` / `GroupAcp.ask`（都是每群一段连续的会话，为了缓存；不接记忆工具）→
   `send_group_msg`。整理：`Scheduler.before_organize` → `Core._group_digest` → `GroupBot.organize_all`（每群更新 memory.json，
   要点存成 episode，source=group_digest）。数据在 `groups/<群号>/`，`library.build_zip` / `_stage` / `_swap_in` 带上它。
+  读链接（`weblink.py`，决定 0022）：`GroupBot.handle` 存记录时 `weblink.mask` 把网址换成 [链接]，job 带上 `qq.message_links`（文字 + 分享卡片）；
+  `respond` 里 `quoted_segments` 要被引用的那条 → `read_links` 用 `weblink.Reader.read`（只读公网、GitHub 走接口）→ 正文附在问话最后。
+  人设微调：`organize` 让 AI 顺带写 `style` 存进 memory.json，`system_prompt` 放在人设后面；主人在界面上改走 `set_style`。
+  私聊的合并转发：`QQBridge.handle` 记下 forward 段 → `_run` 里 `expand_forward` → `process(extra=…)` → `ChatService.send(extra=…)`
+  （这一轮全给，聊天记录只存前 `EXTRA_KEEP` 字）。
 - QQ 画图（`draw.py`，决定 0018）：`QQBridge.handle`（私聊）/ `GroupBot.handle`（群）先问 `Drawer.handle`：有权限的画图指令
   → 查「一次一张」和 ComfyUI 队列 → 后台线程 `ask_once` 写提示词 → `subprocess` 跑用户 Skill 的 `krea_gen.py`（不弹窗）
   → 取 `_成图` 原样 base64 发回；群里的图经 `GroupBot.note_sent` 记进群聊记录。

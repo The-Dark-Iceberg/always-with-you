@@ -561,7 +561,7 @@ html:has(.tray-body), .tray-body { height: 100%; overflow: hidden; }
 .save-note { color: var(--warm); display: inline-flex; align-items: center; gap: 6px; background: var(--paper); padding: 4px 10px; border-radius: 6px; }
 .save-note[hidden] { display: none; }
 .btn.save-btn { background: var(--paper); }
-.btn.save-btn.dirty { color: var(--warm); background: color-mix(in srgb, var(--warm) 16%, var(--paper)); animation: save-pulse 1.4s ease-in-out infinite; }
+.btn.save-btn.dirty, .btn.card-save.dirty { color: var(--warm); background: color-mix(in srgb, var(--warm) 16%, var(--paper)); animation: save-pulse 1.4s ease-in-out infinite; }
 @keyframes save-pulse {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warm) 45%, transparent); }
   50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--warm) 0%, transparent); }
@@ -617,7 +617,7 @@ html:has(.tray-body), .tray-body { height: 100%; overflow: hidden; }
 #phone-box code { display: inline-block; padding: 2px 8px; margin: 0 6px 4px 0; background: var(--paper-2); border-radius: 4px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .btn.save-btn.dirty, .g-arrow .ico { animation: none; }
+  .btn.save-btn.dirty, .btn.card-save.dirty, .g-arrow .ico { animation: none; }
 }
 
 a.btn { text-decoration: none; }
@@ -626,3 +626,5 @@ a.btn { text-decoration: none; }
 .grp { padding: 10px 0; border-top: 1px dashed var(--hatch-strong); display: grid; gap: 6px; }
 .grp-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .grp-mem:empty { display: none; }
+.grp-style { margin-top: 10px; display: grid; gap: 6px; }
+.grp-style .textarea { width: 100%; }
