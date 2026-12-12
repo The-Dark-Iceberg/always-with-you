@@ -778,7 +778,7 @@
   "最多认 50 张。她看图起名、分类以后，聊天时只把「分类」告诉她，挑哪张由程序在电脑上按名字找，不额外花额度。群聊工具也用这个文件夹。": "Up to 50 stickers. After she names and sorts them, chats only include the categories; the app picks the sticker by name on this PC, at no extra quota. Group tools use this folder too.",
   "正在画：/{cmd}，已经 {s} 秒": "Drawing: /{cmd}, {s} s so far",
   "没找到 Python：出图脚本要用电脑上装的 Python 运行。": "Python not found: the image scripts need the Python installed on this PC.",
-  "没找到你的出图 Skill（要有 krea-turbe 的出图脚本）。": "Your image skills weren't found (the krea-turbe script is needed).",
+  "没找到技能文件夹（可以在下面「换文件夹」里指定）。": "Skills folder not found (choose one with “Change folder” below).",
   "现在能用的地方：{list}": "Works in: {list}",
   "用「私聊工具」里的同一个文件夹，发出去群里所有人都看得到，放进去的图要自己把关。": "Uses the same folder as Private tools. Everyone in the group can see what she sends, so check what you put in it.",
   "用「私聊工具」里的表情包文件夹。": "Uses the sticker folder from Private tools.",
@@ -861,7 +861,7 @@
   "加一条": "Add one",
   "保存指令表": "Save commands",
   "不改了": "Cancel",
-  "出图脚本要是 krea_gen.py 这一类（认 --prompt-file、--mp 这些参数）。路径都写技能文件夹里的相对路径；技能文件夹在下面「出图程序和规矩」里看。": "The script must be a krea_gen.py-style script (accepting --prompt-file, --mp and so on). Paths are relative to the skills folder, shown under “Image script and rules” below.",
+  "出图脚本需要支持 --prompt-file、--mp 等约定参数（独立引擎支持 --ref-image）。路径都写技能文件夹里的相对路径；技能文件夹在下面「出图程序和规矩」里看。": "The script must accept standard options like --prompt-file and --mp (standalone scripts also support --ref-image). Paths are relative to the skills folder, shown under “Image script and rules” below.",
   "没找到出图脚本": "script not found",
   "没找到写法说明": "guide not found",
   "还没有画图指令。点下面「编辑指令表」加一条：选你电脑上的出图脚本和写法说明。": "No drawing commands yet. Click “Edit commands” below to add one, pointing at an image script and prompt guide on this PC.",
@@ -918,5 +918,9 @@
   "群里管她的指令（/close、/silence 这些）和画图指令在左边「QQ 指令」里；看图、表情包、戳一戳、读链接在「QQ 工具 → 群聊工具」里。": "Group commands (/close, /silence…) and drawing commands are under QQ commands on the left; images, stickers, poke and reading links are under QQ tools → Group tools.",
   "超过的记录会删掉，整理好的记忆不删。改短后保存会马上清理。": "Older logs are deleted; organized memory is kept. Saving a shorter period cleans up right away.",
   "防止有人刷你的额度。": "So nobody can burn through your quota.",
-  "额度": "Quota"
+  "额度": "Quota",
+  "不依赖 ComfyUI（独立脚本，原话直出，支持附带或引用参考图）": "No ComfyUI needed (standalone script, direct prompt, supports attached or quoted reference images)",
+  "群里所有人都能用（不限白名单，仍受每人每天上限限制）": "Anyone in enabled groups can use it (bypasses allowlist, still subject to daily per-user limit)",
+  "独立引擎": "Standalone",
+  "全群可用": "All members"
 }

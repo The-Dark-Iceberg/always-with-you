@@ -115,9 +115,13 @@ def test_system_prompt_has_no_personal_memory(env):
     s, bridge, gb, nap, answers, seen = env
     s.qq_group_persona = "你是群里的猫猫"
     groupbot.save_memory(G1, {"facts": [{"kind": "群友", "text": "小明(30001)在准备考研"}]})
+    s.chat_brain = "deepseek"
     p = gb.system_prompt(G1)
     assert "你是群里的猫猫" in p and "小明(30001)在准备考研" in p and "不要说谎说自己是真人" in p
     assert "关于用户的记忆" not in p and "get_user_context" not in p and "[戳一戳]" not in p
+    assert "主动上网搜索" not in p
+    s.qq_group_brain = "antigravity"
+    assert "主动上网搜索" in gb.system_prompt(G1)
 
 
 def test_organize_group_memory_and_digest(env):
@@ -181,6 +185,36 @@ def test_group_acp_session_per_group(monkeypatch):
     assert all(p["mcpServers"] == [] for m, p in sent if m == "session/new")   # 不接记忆工具
     assert "awy-memory" not in (acp.workdir / "AGENTS.md").read_text(encoding="utf-8")
     assert acp.workdir.name == "antigravity-group"
+
+
+def test_group_acp_restarts_and_retries_on_401(monkeypatch):
+    """群聊常驻 agy acp 遇 401 UNAUTHENTICATED 自动重启进程、清空会话并带着 FULL 重试一次。"""
+    from awy import chat
+    monkeypatch.setattr(chat, "find_agy", lambda: "agy")
+    acp = groupbot._group_acp(Settings())
+    restarts = []
+    acp.proc = type("P", (), {"poll": lambda self: None})()
+    acp._start = lambda: setattr(acp, "proc", type("P", (), {"poll": lambda self: None})())
+    acp._restart_proc = lambda: restarts.append(1) or setattr(acp, "proc", None)
+    prompts = []
+    prompt_calls = 0
+
+    def req(method, params, timeout, on_event=None):
+        nonlocal prompt_calls
+        if method == "session/new":
+            return {"result": {"sessionId": f"gs{len(restarts) + 1}", "models": {}}}
+        prompt_calls += 1
+        prompts.append(params["prompt"][0]["text"])
+        if prompt_calls == 2:   # 第二轮复用的老会话遇 401
+            on_event({"type": "delta", "text": "⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials."})
+            return {"result": {}}
+        on_event({"type": "delta", "text": f"回复{prompt_calls}"})
+        return {"result": {}}
+
+    acp._request = req
+    assert acp.ask(G1, "FULL", "DELTA") == "回复1"
+    assert acp.ask(G1, "FULL", "DELTA") == "回复3"
+    assert len(restarts) == 1 and prompts == ["FULL", "DELTA", "FULL"]
 
 
 def test_backup_and_restore_carry_groups(env, store):

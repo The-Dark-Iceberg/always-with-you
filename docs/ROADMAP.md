@@ -32,9 +32,9 @@
 
 ## 阶段 3：手机「搬运工」
 
-- ✅ 安装 Android Studio（用户自己装在 D:\android）
+- ✅ 安装 Android Studio 与 Android SDK
 - ✅ 安卓 App AwyRead（`android/`，决定 0014）：Health Connect（心率/步数/热量/睡眠）、App 使用时长、铅笔手绘界面
-- 🔶 后台每小时读一次（JobScheduler）——模拟器上跑通，**真机上 ColorOS 会不会杀后台还没观察**
+- 🔶 后台每小时读一次（JobScheduler）——模拟器上跑通，**部分国产定制系统后台保活仍需长期观察**
 - 🔶 同一个 Wi-Fi 里配对 + 加密上传，电脑新增「接收入口」（默认关着）——模拟器 + 电脑端测试接收端跑通，**真手机和真电脑之间还没试**
 - ⬜ 可选定位（GPS）
 - ⬜ 不在家时也能传（Tailscale 等）：先看局域网版用起来怎么样再说

@@ -261,3 +261,55 @@ def test_skills_behind_junction_under_redirection_guard(tmp_path):
         pytest.skip("这个 Windows 没有 RedirectionGuard")
     assert "PLAIN-BLOCKED" in out        # 确认真的复现了：系统不让跟随
     assert "FOUND" in out and not out.strip().endswith(" 0")   # 自己读链接：找得到，写法说明也读得到
+
+
+def test_standalone_everyone_and_ref_images(env):
+    s, bridge, gb, d, nap, asked, ran = env
+    s.qq_draw_presets = draw.clean_presets(PRESETS + [
+        {"cmd": "solo", "name": "独立画图", "script": SCRIPT, "standalone": True, "everyone": True},
+    ])
+    # ComfyUI 关着且 ComfyUI 槽位被占着，独立引擎依然可以运行
+    d.comfy_busy = lambda: None
+    d.job = {"cmd": "draw-light", "uid": OWNER, "since": 0.0}
+    seen_refs = []
+    orig_run = d.run_script
+
+    def capture_run(py, args):
+        refs = [args[i + 1] for i, a in enumerate(args) if a == "--ref-image" and i + 1 < len(args)]
+        seen_refs.append([(r, open(r, "rb").read()) for r in refs])
+        return orig_run(py, args)
+
+    d.run_script = capture_run
+    d.fetch_image = lambda url: (b"\x89PNG\r\n\x1a\nIMG1" if url.endswith("1.png") else b"\xff\xd8\xffIMG2")
+    d.quoted_images = lambda qid: ["https://q.qq.com/2.jpg"] if qid == "88" else []
+
+    # 非白名单群友 BOB 也能用 everyone=True 的指令，且附带图 + 引用图都能收到
+    ev = {
+        "post_type": "message", "message_type": "group", "group_id": int(G1), "user_id": int(BOB), "self_id": int(BOT),
+        "message_id": 10, "sender": {"card": "路人"},
+        "message": [
+            {"type": "reply", "data": {"id": "88"}},
+            {"type": "image", "data": {"url": "https://q.qq.com/1.png"}},
+            {"type": "text", "data": {"text": "/solo 把这两张图合一起"}},
+        ],
+    }
+    bridge.handle(ev)
+    assert len(ran) == 1 and not asked                           # 没填 guide：直接用原话，不调 ask
+    assert "--mp" not in ran[0] and "--hires" not in ran[0]
+    assert len(seen_refs) == 1 and len(seen_refs[0]) == 2
+    assert seen_refs[0][0][0].endswith(".png") and seen_refs[0][1][0].endswith(".jpg")
+    # 临时参考图已清理
+    from pathlib import Path
+    assert not Path(seen_refs[0][0][0]).exists() and not Path(seen_refs[0][1][0]).exists()
+    assert len(nap.images()) == 1 and d.standalone_job is None and d.job is not None
+
+    # BOB 第二次超过每日上限（qq_draw_daily=1），被挡下
+    bridge.handle(group(G1, BOB, "/solo 再来一张", mid=11))
+    assert len(ran) == 1 and "今天已经画了" in nap.texts()[-1]
+
+    # BOB 依然不能用没有 everyone 的 ComfyUI 指令
+    d.comfy_busy = lambda: False
+    d.job = None
+    bridge.handle(group(G1, BOB, "/draw-light 猫", mid=12))
+    assert len(ran) == 1
+

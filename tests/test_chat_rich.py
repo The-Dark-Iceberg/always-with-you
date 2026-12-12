@@ -193,6 +193,104 @@ def test_antigravity_without_image_support_says_so(monkeypatch):
     assert sent == [] and evs[-1]["type"] == "error" and "不收图片" in evs[-1]["text"]
 
 
+def test_antigravity_restarts_and_retries_on_401(monkeypatch):
+    """常驻 agy acp 吐出 401 UNAUTHENTICATED 时自动杀旧进程重开并静默重试一次，且不漏出 401 文本。"""
+    err_401 = (
+        "⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. "
+        "Expected OAuth 2 access token, login cookie or other valid authentication credential."
+    )
+    assert chat.is_acp_auth_error(err_401)
+    assert not chat.is_acp_auth_error(f"你发的报错意思是凭证过期：{err_401}")
+    assert chat.is_acp_auth_error("UNAUTHENTICATED (code 401)", from_rpc=True)
+
+    brain, _ = _acp(monkeypatch, True)
+    restarts = []
+    calls = []
+    brain._restart_proc = lambda: restarts.append(1) or setattr(brain, "session", None)
+    brain._ensure_session = lambda: setattr(brain, "session", f"s{len(restarts) + 1}")
+
+    def req(method, params, timeout, on_event=None):
+        calls.append(params["sessionId"])
+        if len(calls) == 1:
+            on_event({"type": "delta", "text": "⚠ UNAUTHENTICATED "})
+            on_event({"type": "delta", "text": "(code 401): Request had invalid authentication credentials."})
+            return {"result": {}}
+        on_event({"type": "delta", "text": "恢复正常啦"})
+        return {"result": {}}
+
+    brain._request = req
+    evs = list(brain.reply("在吗", [], None))
+    deltas = "".join(e["text"] for e in evs if e["type"] == "delta")
+    assert deltas == "恢复正常啦" and len(restarts) == 1 and calls == ["s1", "s2"]
+
+    # 正常回复就算以 ⚠ 开头也不误判重试
+    calls2 = []
+    brain._request = lambda method, params, timeout, on_event=None: (
+        calls2.append(1) or on_event({"type": "delta", "text": "⚠ 注意保暖哦"}) or {"result": {}}
+    )
+    evs2 = list(brain.reply("提醒我", [], None))
+    assert "".join(e["text"] for e in evs2 if e["type"] == "delta") == "⚠ 注意保暖哦" and len(calls2) == 1
+
+    # oneshot 遇到 401 同样自动重启重试一次
+    restarts_one = []
+    one_calls = []
+    brain.workdir = chat.paths.agent_workdir("antigravity")
+    brain.proc = type("P", (), {"poll": lambda self: None})()
+    brain._start = lambda: setattr(brain, "proc", type("P", (), {"poll": lambda self: None})())
+    brain._restart_proc = lambda: restarts_one.append(1) or setattr(brain, "proc", None)
+
+    def req_one(method, params, timeout, on_event=None):
+        if method == "session/new":
+            return {"result": {"sessionId": f"o{len(restarts_one) + 1}", "models": {}}}
+        one_calls.append(params["sessionId"])
+        on_event({"type": "delta", "text": err_401 if len(one_calls) == 1 else "起名成功"})
+        return {"result": {}}
+
+    brain._request = req_one
+    assert brain.oneshot("起名", []) == "起名成功" and len(restarts_one) == 1 and one_calls == ["o1", "o2"]
+
+
+def test_antigravity_idle_timeout_reaps_proc():
+    """agy acp 闲置超时后自动结束进程并清空会话，但正在忙碌时不会误杀。"""
+    import time
+    from awy.config import Settings
+
+    class _FakeProc:
+        def __init__(self):
+            self.terminated = False
+            self.pid = None
+
+        def poll(self):
+            return 0 if self.terminated else None
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self, timeout=None):
+            return 0
+
+    brain = chat.AcpBrain("agy", Settings(), idle_timeout=0.05)
+    fake = _FakeProc()
+    brain.proc = fake
+    brain.session = "s-idle"
+    brain.sessions = {"g1": {"sid": "sg1", "turns": 1}}
+
+    # 忙碌中触发闲置检测：不杀进程
+    brain._busy_count = 1
+    brain._last_used = time.monotonic() - 10.0
+    brain._on_idle_timeout()
+    assert brain.proc is fake and not fake.terminated and brain.session == "s-idle"
+
+    # 恢复空闲并等待超时自动回收
+    brain._busy_count = 0
+    brain._touch()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not fake.terminated:
+        time.sleep(0.02)
+    assert fake.terminated and brain.proc is None and brain.session is None and brain.sessions == {}
+    brain.close()
+
+
 # ---- 界面接口 -------------------------------------------------------------------------------------
 @pytest.fixture
 def api(monkeypatch):

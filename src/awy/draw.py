@@ -3,7 +3,7 @@
 - 指令由主人自己在「QQ 指令」页填（settings.qq_draw_presets，存在本机设置里，**代码里不写任何人的技能**）：
   每条 = 指令名、显示名、出图脚本、写法说明文件（可只取其中一节）、画风参数、要不要放大精修、自动带的角色 LoRA。
   后面跟想画什么（全是文生图），例如「/指令名 傍晚海边小镇」。每条能单独开关。
-- 出图脚本要是 krea_gen.py 这一类：认 --prompt-file / --aspect / --count / --style / --prefix / --mp / --hires，
+- 出图脚本按约定接收参数：认 --prompt-file / --aspect / --count / --style / --prefix / --mp / --hires（独立引擎另支持 --ref-image），
   每行打印一个 JSON（里面有 files）。别的脚本这里驱动不了（要用别的技能，开私聊的「助手」）。
 - 只调用户自己 Skill 里的脚本，**不改那些 Skill 的任何文件**；写法说明每次现读，用户更新了 Skill 这边自动跟着用新的。
 - 谁能用：主人（私聊、勾选的群都行）；主人在某个群里授权的 QQ 号只能在那个群里用，不能私聊。
@@ -39,6 +39,7 @@ SIZES = (1, 2, 4)                 # 成图多少 MP（默认 2）
 MAX_DESC = 500
 MAX_GUIDE = 12000
 MAX_SEND_BYTES = 25_000_000
+MAX_REF_IMAGES = 3
 RUN_TIMEOUT = 900
 MAX_PRESETS = 20
 # 已经被别的指令占用的名字（/open-agent、群管理指令）：画图指令不能叫这些
@@ -103,6 +104,8 @@ def clean_presets(raw: object) -> list[dict]:
             "guide": _rel(x.get("guide"), (".md", ".txt"), t("/{cmd} 的写法说明", cmd=cmd), False),
             "section": str(x.get("section") or "").strip()[:60],
             "style": style, "hires": bool(x.get("hires")), "lora": lora,
+            "standalone": bool(x.get("standalone")),
+            "everyone": bool(x.get("everyone")),
         })
     return out
 
@@ -239,8 +242,26 @@ def parse_answer(text: str) -> tuple[str, str] | None:
     return prompt.strip()[:6000], aspect
 
 
-def script_args(root: Path, p: dict, prompt_file: Path, aspect: str, mp: int, prompt: str, prefix: str) -> list[str]:
-    """krea_gen.py 这一类脚本的用法，尺寸改成 QQ 用的（默认 2MP）。放大精修：底图 mp/2 × 1.41 ≈ mp。"""
+def _image_ext(raw: bytes) -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return ".webp"
+    return ".jpg"
+
+
+def script_args(root: Path, p: dict, prompt_file: Path, aspect: str, mp: int, prompt: str, prefix: str,
+                ref_files: list[Path] | None = None) -> list[str]:
+    """出图脚本参数：ComfyUI 类传 --mp / --hires / --lora；独立脚本（standalone）跳过这些并支持 --ref-image。"""
+    if p.get("standalone"):
+        args = [str(real(root / p["script"])), "--prompt-file", str(prompt_file), "--prefix", prefix]
+        if aspect:
+            args += ["--aspect", aspect]
+        if p.get("style"):
+            args += ["--style", p["style"]]
+        for rf in ref_files or []:
+            args += ["--ref-image", str(rf)]
+        return args
     args = [str(real(root / p["script"])), "--prompt-file", str(prompt_file), "--aspect", aspect, "--count", "1",
             "--prefix", prefix]
     if p.get("style"):
@@ -252,6 +273,8 @@ def script_args(root: Path, p: dict, prompt_file: Path, aspect: str, mp: int, pr
     names = characters(root, p)
     if any(re.search(rf"\b{re.escape(n)}\b", prompt, re.I) for n in names):
         args += ["--lora", p["lora"]]
+    for rf in ref_files or []:
+        args += ["--ref-image", str(rf)]
     return args
 
 
@@ -344,24 +367,28 @@ class Drawer:
         self.usage = DrawUsage()
         self.lock = threading.Lock()
         self.job: dict | None = None
+        self.standalone_job: dict | None = None
         self.last_error = ""
         self.last_done = ""
         self.comfy_busy: Callable[[], bool | None] = comfy_busy
         self.run_script: Callable[[str, list[str]], list[dict]] = run_script
         self.find_python: Callable[[], str | None] = find_python
+        self.fetch_image: Callable[[str], bytes | None] | None = None
+        self.quoted_images: Callable[[str], list[str]] | None = None
         self.on_group_sent: Callable[[str, str, str], None] | None = None   # 群聊 Bot 记下她发的图（回复它也算叫她）
         self.background = True   # 测试里换成 False：直接在当前线程画
 
-    def allowed(self, where: str, gid: str, uid: str) -> bool:
+    def allowed(self, where: str, gid: str, uid: str, preset: dict | None = None) -> bool:
         s = self.get_settings()
         owner = s.qq_owner
         if not owner:
             return False
         if where == "private":
             return s.qq_draw and uid == owner
-        return s.qq_group_draw and (uid == owner or uid in users_of(s, gid))
+        return s.qq_group_draw and (uid == owner or bool(preset and preset.get("everyone")) or uid in users_of(s, gid))
 
-    def handle(self, where: str, gid: str, uid: str, text: str, mid: str, self_id: str = "") -> bool:
+    def handle(self, where: str, gid: str, uid: str, text: str, mid: str, self_id: str = "",
+               ref_urls: list[str] | None = None, quote: str = "") -> bool:
         """是有权限的画图指令就处理（返回 True，这条消息不再交给聊天）；不是就返回 False，当普通消息。"""
         s = self.get_settings()
         on = [x for x in presets(s) if x["on"]]
@@ -369,24 +396,27 @@ class Drawer:
         if not parsed:
             return False
         cmd, desc = parsed
-        if not self.allowed(where, gid, uid):
-            return False
         preset = next(x for x in on if x["cmd"] == cmd)
+        if not self.allowed(where, gid, uid, preset):
+            return False
         target = {"where": where, "gid": gid, "uid": uid, "mid": mid}
         if not desc:
             self.reply(target, f"在 /{cmd} 后面写上想画什么，比如：/{cmd} 傍晚海边小镇的街角")
             return True
+        standalone = bool(preset.get("standalone"))
         with self.lock:
-            if self.job is not None:
+            slot = self.standalone_job if standalone else self.job
+            if slot is not None:
                 self.reply(target, "正在画别的，画完再发吧。")
                 return True
-            busy = self.comfy_busy()
-            if busy is None:
-                self.reply(target, "电脑上的 ComfyUI 没开着，现在画不了。")
-                return True
-            if busy:
-                self.reply(target, "电脑上正在出别的图，等它画完再发吧。")
-                return True
+            if not standalone:
+                busy = self.comfy_busy()
+                if busy is None:
+                    self.reply(target, "电脑上的 ComfyUI 没开着，现在画不了。")
+                    return True
+                if busy:
+                    self.reply(target, "电脑上正在出别的图，等它画完再发吧。")
+                    return True
             root, py = skills_dir(s), self.find_python()
             if root is None or py is None or not preset_files(root, preset)["script"]:
                 self.last_error = (f"没找到 /{cmd} 的出图脚本（{preset['script']}）" if py is not None else "没找到 Python")
@@ -396,36 +426,73 @@ class Drawer:
             if limited and not self.usage.take(uid, max(0, int(s.qq_draw_daily))):
                 self.reply(target, f"今天已经画了 {s.qq_draw_daily} 张，明天再来吧。")
                 return True
-            self.job = {**target, "cmd": cmd, "preset": preset, "desc": desc, "limited": limited, "root": root,
-                        "python": py, "since": time.time()}
-            job = self.job
+            job = {**target, "cmd": cmd, "preset": preset, "desc": desc, "limited": limited, "root": root,
+                   "python": py, "since": time.time(), "standalone": standalone,
+                   "ref_urls": list(ref_urls or []), "quote": str(quote or "")}
+            if standalone:
+                self.standalone_job = job
+            else:
+                self.job = job
         mp = s.qq_draw_mp if s.qq_draw_mp in SIZES else 2
-        self.reply(target, f"收到，开始画（{preset['name']}，{mp}MP），大概 {max(1, mp)} 分钟。")
+        if standalone:
+            self.reply(target, f"收到，开始画（{preset['name']}），稍等一下。")
+        else:
+            self.reply(target, f"收到，开始画（{preset['name']}，{mp}MP），大概 {max(1, mp)} 分钟。")
         if self.background:
             threading.Thread(target=self._run, args=(job,), name="qq-draw", daemon=True).start()
         else:
             self._run(job)
         return True
 
+    def _download_refs(self, job: dict, folder: Path, stamp: str) -> list[Path]:
+        """下载消息附带与引用消息里的参考图（去重、最多 MAX_REF_IMAGES 张，只经 fetch_image 校验来源）。"""
+        if self.fetch_image is None:
+            return []
+        urls: list[str] = []
+        for u in job.get("ref_urls") or []:
+            if u and u not in urls:
+                urls.append(u)
+        quote = job.get("quote") or ""
+        if quote and self.quoted_images is not None and len(urls) < MAX_REF_IMAGES:
+            for u in self.quoted_images(quote) or []:
+                if u and u not in urls:
+                    urls.append(u)
+        out: list[Path] = []
+        for idx, u in enumerate(urls[:MAX_REF_IMAGES], 1):
+            raw = self.fetch_image(u)
+            if not raw:
+                continue
+            rf = folder / f"{stamp}_ref_{idx}{_image_ext(raw)}"
+            rf.write_bytes(raw)
+            out.append(rf)
+        return out
+
     def _run(self, job: dict) -> None:
         ok = False
         pf: Path | None = None
+        ref_files: list[Path] = []
+        standalone = bool(job.get("standalone"))
         try:
             s = self.get_settings()
-            answer = self.ask(job["where"], build_prompt(job["root"], job["preset"], job["desc"]))
-            parsed = parse_answer(answer)
-            if parsed is None:   # 没写出提示词（比如她觉得不该画）：把她的话转回去
-                said = (answer or "").strip()[:300] or "这个我画不了。"
-                self.reply(job, said)
-                return
-            prompt, aspect = parsed
+            if standalone and not job["preset"].get("guide"):
+                prompt, aspect = job["desc"].strip()[:6000], ""
+            else:
+                answer = self.ask(job["where"], build_prompt(job["root"], job["preset"], job["desc"]))
+                parsed = parse_answer(answer)
+                if parsed is None:   # 没写出提示词（比如她觉得不该画）：把她的话转回去
+                    said = (answer or "").strip()[:300] or "这个我画不了。"
+                    self.reply(job, said)
+                    return
+                prompt, aspect = parsed
             stamp = clock.now().strftime("%Y%m%d-%H%M%S")
             folder = paths.agent_workdir("qq") / "draw"
             folder.mkdir(parents=True, exist_ok=True)
             pf = folder / f"{stamp}.txt"
             pf.write_text(prompt, encoding="utf-8")
+            ref_files = self._download_refs(job, folder, stamp)
             mp = s.qq_draw_mp if s.qq_draw_mp in SIZES else 2
-            args = script_args(job["root"], job["preset"], pf, aspect, mp, prompt, f"QQ/{job['cmd']}/{stamp}")
+            args = script_args(job["root"], job["preset"], pf, aspect, mp, prompt, f"QQ/{job['cmd']}/{stamp}",
+                               ref_files=ref_files)
             results = self.run_script(job["python"], args)
             errors = [e for r in results for e in (r.get("error") or [])]
             img = final_image(results)
@@ -454,8 +521,13 @@ class Drawer:
                 self.usage.give_back(job["uid"])   # 没画成不算次数
             if pf is not None:
                 pf.unlink(missing_ok=True)
+            for rf in ref_files:
+                rf.unlink(missing_ok=True)
             with self.lock:
-                self.job = None
+                if standalone:
+                    self.standalone_job = None
+                else:
+                    self.job = None
 
     # -- 发 --
     def reply(self, target: dict, text: str) -> None:
@@ -477,7 +549,7 @@ class Drawer:
     def status(self) -> dict:
         s = self.get_settings()
         root = skills_dir(s)
-        job = self.job
+        job = self.job or self.standalone_job
         return {"enabled": s.qq_draw, "groupEnabled": s.qq_group_draw,
                 "presets": [{**x, "files": preset_files(root, x)} for x in presets(s)],
                 "mp": s.qq_draw_mp, "daily": s.qq_draw_daily, "users": {g: users_of(s, g) for g in (s.qq_draw_users or {})},

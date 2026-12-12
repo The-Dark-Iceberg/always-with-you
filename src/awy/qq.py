@@ -19,14 +19,17 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import ipaddress
 import json
 import logging
 import re
+import shutil
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -62,6 +65,9 @@ QQ_ID_RE = re.compile(r"[1-9]\d{4,11}")
 _CQ_RE = re.compile(r"\[CQ:([a-z_]+)[^\]]*\]")
 _SEG_NAMES = {"image": "图片", "face": "表情", "mface": "表情", "record": "语音", "video": "视频", "file": "文件",
               "forward": "聊天记录", "json": "卡片", "xml": "卡片", "poke": "戳一戳", "dice": "骰子", "rps": "猜拳"}
+_ATTACH_SEGS = {"file": ("file", "[文件]"), "video": ("video", "[视频]"), "record": ("audio", "[语音]")}
+_SAFE_EXT = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
+_DEFAULT_EXT = {"file": ".bin", "video": ".mp4", "audio": ".mp3"}
 LIMIT_REPLY = "今天在 QQ 上的回复次数用完了（{n} 次）。明天再聊，或者到电脑上的「陪我聊聊」接着说。"
 ERROR_REPLY = "（这次没回成：{e}）"
 
@@ -199,6 +205,44 @@ def is_qq_image_url(url: str) -> bool:
     return u.scheme in ("http", "https") and not u.username and any(host.endswith(h) for h in IMAGE_HOSTS)
 
 
+def _parse_size(v: object) -> int:
+    try:
+        n = int(str(v or "").strip())
+        return n if n > 0 else 0
+    except ValueError:
+        return 0
+
+
+def _safe_ext(name: str, kind: str) -> str:
+    ext = Path(str(name or "").strip()).suffix.lower()
+    return ext if _SAFE_EXT.fullmatch(ext) else _DEFAULT_EXT.get(kind, ".bin")
+
+
+def _seg_attachment(seg: dict) -> tuple[str, str, dict] | None:
+    """把 file / video / record 消息段提取成 (kind, 原占位, 元数据字典)；不是这几种返回 None。"""
+    st = str(seg.get("type") or "")
+    if st not in _ATTACH_SEGS:
+        return None
+    kind, placeholder = _ATTACH_SEGS[st]
+    data = seg.get("data") if isinstance(seg.get("data"), dict) else {}
+    file_ref = str(data.get("file") or "")
+    file_id = str(data.get("file_id") or "")
+    url = str(data.get("url") or "")
+    size = _parse_size(data.get("file_size"))
+    if st == "file":
+        raw_name = str(data.get("file") or data.get("name") or "")
+        name = Path(raw_name).name if raw_name else ""
+    elif st == "video":
+        raw_name = str(data.get("name") or "")
+        name = Path(raw_name).name if raw_name else ""
+    else:
+        name = ""
+    local_hint = str(data.get("path") or "") if st == "record" else ""
+    return kind, placeholder, {
+        "name": name, "size": size, "file_id": file_id, "file_ref": file_ref, "url": url, "local_hint": local_hint,
+    }
+
+
 def chunks(text: str, size: int = CHUNK) -> list[str]:
     """长回复分成几条：尽量在换行处断开。"""
     out, rest = [], text
@@ -333,16 +377,44 @@ class QQBridge:
             self.dropped += 1   # 群消息、别人的私聊：不存、不交给 AI
             return
         text, urls = message_parts(ev, with_images=s.qq_receive_images)
+        segs = ev.get("message") if isinstance(ev.get("message"), list) else []
+        reply_to = next((str((x.get("data") or {}).get("id", "")) for x in segs
+                         if isinstance(x, dict) and x.get("type") == "reply"), "")
+        mid = str(ev.get("message_id") or "")
         if text and self.set_helper is not None and self._agent_command(text, s):
             return   # 开关助手的指令：程序直接处理，不交给聊天、不存记录
-        if self.draw is not None and text and self.draw.handle("private", "", user, text, str(ev.get("message_id", ""))):
-            return   # 画图指令：交给画图，不交给聊天
+        if self.draw is not None:
+            draw_text, draw_urls = message_parts(ev, with_images=True)
+            if draw_text and self.draw.handle("private", "", user, draw_text, mid,
+                                              ref_urls=draw_urls, quote=reply_to):
+                return   # 画图指令：交给画图，不交给聊天
+        if self.inbox is not None and qqtools.helper_on(s):
+            text = self._register_attachments(segs, mid, text)
         if self.proactive is not None:
             self.proactive.owner_spoke()   # 上一条主动消息算回了
-        forwards = [seg.get("data") or {} for seg in ev.get("message") or []
-                    if isinstance(ev.get("message"), list) and isinstance(seg, dict) and seg.get("type") == "forward"]
+        forwards = [seg.get("data") or {} for seg in segs
+                    if isinstance(seg, dict) and seg.get("type") == "forward"]
         if text or urls:
-            self._add({"id": ev.get("message_id"), "text": text, "urls": urls[:MAX_QQ_IMAGES], "forwards": forwards})
+            self._add({"id": ev.get("message_id"), "text": text, "urls": urls[:MAX_QQ_IMAGES],
+                       "forwards": forwards, "reply": reply_to})
+
+    def _register_attachments(self, segs: list, mid: str, text: str) -> str:
+        """私聊收到的文件 / 视频 / 语音：只登记元数据（不下载），把占位换成带编号的 [文件#3: ...] 等。"""
+        from awy.worker import attachment_label
+        for seg in segs:
+            if not isinstance(seg, dict):
+                continue
+            info = _seg_attachment(seg)
+            if not info:
+                continue
+            kind, placeholder, meta = info
+            n = self.inbox.register(kind, msg_id=mid, **meta)
+            lbl = attachment_label(kind, n, meta["name"], meta["size"])
+            if placeholder in text:
+                text = text.replace(placeholder, lbl, 1)
+            else:
+                text = (text + " " + lbl).strip()
+        return text
 
     def _agent_command(self, text: str, s: Settings) -> bool:
         """主人私聊发 /open-agent、/close-agent（或 /打开助手、/关闭助手）：开关「助手」（决定 0020）。是指令返回 True。"""
@@ -421,10 +493,10 @@ class QQBridge:
                 continue
             try:
                 text = "\n".join(p["text"] for p in batch if p["text"])
-                urls = [u for p in batch for u in p["urls"]][:MAX_QQ_IMAGES]
+                url_pairs = [(u, str(p.get("id") or "")) for p in batch for u in p["urls"]][:MAX_QQ_IMAGES]
                 images, labels = [], []
                 keep = self.inbox is not None and qqtools.helper_on(self.get_settings())
-                for u in urls:
+                for u, mid in url_pairs:
                     raw = self.download_image(u)
                     jpeg = None
                     if raw:
@@ -437,16 +509,43 @@ class QQBridge:
                         continue
                     images.append(jpeg)
                     if keep:   # 助手开着：另存原图、标上编号，她交图生图时写「图#编号」（决定 0020）
-                        n = self.inbox.add(raw)
+                        n = self.inbox.add(raw, msg_id=mid)
                         if n:
                             labels.append(f"[图#{n}]")
                 if labels:
                     text += "\n" + " ".join(labels)
+                if keep:
+                    ref_notes = self._quoted_attachments([str(p.get("reply") or "") for p in batch])
+                    if ref_notes:
+                        text += "\n（引用了：" + "、".join(ref_notes) + "）"
                 extra = "\n\n".join(self.expand_forward(d) for p in batch for d in p.get("forwards") or [])
                 self.process(text.strip(), images, extra)
             except Exception as e:   # 不让一条消息的问题把整个 QQ 收发停掉
                 log.exception("处理 QQ 消息出错")
                 self.last_error = str(e)[:200]
+
+    def _quoted_attachments(self, reply_ids: list[str]) -> list[str]:
+        """主人引用了之前发过的文件 / 视频 / 语音 / 图片时，找出对应编号提醒聊天的她。"""
+        out: list[str] = []
+        seen: set[str] = set()
+        for rid in dict.fromkeys(r for r in reply_ids if r):
+            refs = self.inbox.by_message(rid)
+            if not refs:
+                try:
+                    data = self.call("get_msg", {"message_id": int(rid) if rid.lstrip("-").isdigit() else rid}, timeout=10)
+                except (httpx.HTTPError, RuntimeError, ValueError):
+                    data = {}
+                segs = (data or {}).get("message")
+                if isinstance(segs, list):
+                    for seg in segs:
+                        if isinstance(seg, dict) and (info := _seg_attachment(seg)):
+                            self.inbox.register(info[0], msg_id=rid, **info[2])
+                    refs = self.inbox.by_message(rid)
+            for item in refs:
+                if item not in seen:
+                    seen.add(item)
+                    out.append(item)
+        return out
 
     def forward_nodes(self, data: dict) -> list[dict]:
         """一份聊天记录（合并转发）里的每一条：消息段里带着就直接用，没带就问 NapCat（get_forward_msg）。"""
@@ -514,6 +613,72 @@ class QQBridge:
         except httpx.HTTPError as e:
             log.warning("QQ 图片没下载下来：%s", e)
             return None
+
+    def fetch_attachment(self, item: dict, dest_dir: Path, num: int) -> Path | None:
+        """按需下载主人私聊发来的文件 / 视频 / 语音（只在交给助手时调用，不设大小上限）。"""
+        from awy.chat import _host_is_private
+        kind = str(item.get("kind") or "file")
+        file_id = str(item.get("file_id") or "")
+        file_ref = str(item.get("file_ref") or "")
+        resp: dict = {}
+        converted_mp3 = False
+        if kind == "audio" and (file_id or file_ref):
+            params = {"out_format": "mp3", **({"file_id": file_id} if file_id else {"file": file_ref})}
+            try:
+                resp = self.call("get_record", params, timeout=120) or {}
+                converted_mp3 = bool(resp)
+            except (httpx.HTTPError, RuntimeError, ValueError) as e:
+                log.info("get_record 没拿到，改试 get_file：%s", e)
+        if not resp and (file_id or file_ref):
+            attempts = ([{"file_id": file_id}] if file_id else []) + ([{"file": file_ref}] if file_ref and file_ref != file_id else [])
+            for params in attempts:
+                try:
+                    resp = self.call("get_file", params, timeout=300) or {}
+                    if resp:
+                        break
+                except (httpx.HTTPError, RuntimeError, ValueError) as e:
+                    log.warning("NapCat get_file 失败：%s", e)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        local_src = str(resp.get("file") or "")
+        name_hint = str(resp.get("file_name") or item.get("name") or (Path(local_src).name if local_src else ""))
+        ext = ".mp3" if converted_mp3 else _safe_ext(name_hint, kind)
+        dest = dest_dir / f"{num}{ext}"
+        tmp = dest.with_suffix(dest.suffix + ".tmp")
+        try:
+            if local_src and Path(local_src).is_file():
+                shutil.copy2(local_src, tmp)
+                tmp.replace(dest)
+                return dest
+            if resp.get("base64"):
+                tmp.write_bytes(base64.b64decode(str(resp["base64"])))
+                tmp.replace(dest)
+                return dest
+            for url in (str(resp.get("url") or ""), str(item.get("url") or "")):
+                if not url.startswith(("http://", "https://")):
+                    continue
+                if _host_is_private(urlsplit(url).hostname or ""):
+                    continue
+                try:
+                    with self.client_factory() as c, c.stream("GET", url, timeout=300, follow_redirects=False) as r:
+                        if r.status_code != 200:
+                            continue
+                        with tmp.open("wb") as fh:
+                            for chunk in r.iter_bytes():
+                                fh.write(chunk)
+                    tmp.replace(dest)
+                    return dest
+                except (httpx.HTTPError, OSError) as e:
+                    log.warning("按需下载附件链接失败：%s", e)
+                    tmp.unlink(missing_ok=True)
+            hint = str(item.get("local_hint") or "")
+            if hint and Path(hint).is_file():
+                shutil.copy2(hint, tmp)
+                tmp.replace(dest)
+                return dest
+        except (OSError, ValueError) as e:
+            log.warning("保存按需下载附件失败：%s", e)
+            tmp.unlink(missing_ok=True)
+        return None
 
     def process(self, text: str, images: list[bytes] | None = None, extra: str = "") -> None:
         """extra：程序展开的东西（聊天记录），附在这一轮后面交给她；不算主人说的话。"""
@@ -609,6 +774,10 @@ class QQBridge:
     def send_private(self, user: str, text: str) -> None:
         """按纯文字消息段发（不解析 CQ 码），长的分几条。"""
         self.send_segments(user, [qqtools.text_segment(text)])
+
+    def send_private_file(self, user: str, f: Path) -> None:
+        """发一份本机文件给主人（走 NapCat upload_private_file；user_id 必须是字符串）。"""
+        self.call("upload_private_file", {"user_id": str(user), "file": str(f.resolve()), "name": f.name}, timeout=300)
 
     def send_segments(self, user: str, segments: list[dict]) -> None:
         """发一条消息。文字段太长的拆成几条；图片段原样发。"""

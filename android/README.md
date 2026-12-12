@@ -27,7 +27,7 @@ app/src/main/
 
 ## 打包
 
-需要 Android Studio（带的 JDK、Kotlin、r8）和 SDK（platform 37、build-tools 36），默认在 `D:\android`。
+需要 Android Studio（带的 JDK、Kotlin、r8）和 SDK（platform 37、build-tools 36）；如安装在自定义路径，可通过 `-AndroidSdk` / `-AndroidStudio` 参数指定。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File android\build.ps1
@@ -52,7 +52,7 @@ SHA-256 `abd13364163e3cd84372b333f2fdcee9efb848634668f1c0ce5788dcd059ee61`（和
 手机打开 USB 调试，连上电脑：
 
 ```powershell
-D:\android\sdk\platform-tools\adb.exe install -r android\build\AwyRead.apk
+adb install -r android\build\AwyRead.apk
 ```
 
 也可以把 apk 发到手机上直接点开安装（ColorOS 会提示「未知来源」，自己打的包都会这样）。

@@ -86,7 +86,7 @@ ORDINARY = [
     "RTX5060Ti 驱动下载",
     "GPT4oMini 价格",
     "Report_2024.docx - Word",
-    r"D:\Users\Iceberg\Desktop\agent-knowledge-base",
+    r"D:\Users\me\Desktop\my-workspace",
     "npm install react@18.3.1",
     "utf8mb4_general_ci 排序规则",
     "localhost:8080 - Edge",

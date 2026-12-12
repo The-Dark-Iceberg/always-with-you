@@ -145,9 +145,12 @@ class Core:
         # QQ 上画图（决定 0018）：调用户自己的出图 Skill；提示词由 AI 一次性写好（不带记忆）
         self.drawer = Drawer(lambda: self.settings, self.qq.call, self._draw_ask)
         self.drawer.on_group_sent = self.groupbot.note_sent
+        self.drawer.fetch_image = self.qq.fetch_image
+        self.drawer.quoted_images = self.groupbot.quoted_images
         self.qq.draw = self.groupbot.draw = self.drawer
         # 干活的助手（决定 0020，试验）：她把要动电脑的事交给它，做完由她转告主人
         self.worker = Worker(lambda: self.settings)
+        self.worker.inbox.fetcher = self.qq.fetch_attachment
         self.qq.on_helper_task = self._helper_task
         self.qq.inbox = self.worker.inbox
         self.qq.set_helper = lambda on: self.update_settings(qq_full_access=bool(on))
@@ -342,9 +345,11 @@ class Core:
                          name="helper-feedback", daemon=True).start()
 
     def _helper_done(self, task: str, result: dict) -> None:
-        """助手做完（或没做成）：图片程序直接发，结果转告她，由她用平常的语气跟主人说。"""
+        """助手做完（或没做成）：图片和文件程序直接发，结果转告她，由她用平常的语气跟主人说。"""
         images = [f for f in (qqtools.local_image(p) for p in result.get("images") or []) if f]
         missing = len(result.get("images") or []) - len(images)
+        files = [f for f in (qqtools.local_file(p) for p in result.get("files") or []) if f]
+        missing_files = len(result.get("files") or []) - len(files)
         report = result.get("summary") or "（没写汇报）"
         if result.get("ok"):
             prompt = f"[QQ·助手] 助手做完了你交的事：{task[:200]}\n助手的汇报：{report}\n"
@@ -352,16 +357,20 @@ class Core:
                 prompt += f"{len(images)} 张图片程序会在你这条话后面直接发给主人，你不用再发。"
             if missing:
                 prompt += f"另外有 {missing} 张图片找不到或太大，没发出去。"
+            if files:
+                prompt += f"{len(files)} 份文件程序会在你这条话后面直接发给主人，你不用再发。"
+            if missing_files:
+                prompt += f"另外有 {missing_files} 份文件找不到，没发出去。"
             prompt += "用平常聊天的语气简短告诉主人；要改的话等主人说。"
             fallback = "（助手做完了）"
         else:
             prompt = (f"[QQ·助手] 助手没做成你交的事：{task[:200]}\n原因：{result.get('reason') or '没说'}\n"
                       f"助手的汇报：{report}\n跟主人说一下怎么回事；需要的话问主人要不要换个说法再试。")
             fallback = f"（助手没做成：{result.get('reason') or '没说原因'}）"
-        self._helper_feedback(prompt, images, fallback)
+        self._helper_feedback(prompt, images, fallback, files=files)
 
-    def _helper_feedback(self, prompt: str, images: list, fallback: str) -> None:
-        """等她没在忙着回主人（最多 10 分钟），让她看着结果说一句；她没回上话就发 fallback。然后发图。"""
+    def _helper_feedback(self, prompt: str, images: list, fallback: str, files: list | None = None) -> None:
+        """等她没在忙着回主人（最多 10 分钟），让她看着结果说一句；她没回上话就发 fallback。然后发图、发文件。"""
         for _ in range(600):
             if self._stopped or not (self.qq.busy or self.qq._pending):
                 break
@@ -382,6 +391,12 @@ class Core:
                 except Exception as e:  # noqa: BLE001
                     log.warning("助手画的图没发出去：%s", e)
                     self.qq.send_private(s.qq_owner, "（有张图没发出去）")
+            for f in files or []:
+                try:
+                    self.qq.send_private_file(s.qq_owner, f)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("助手要发的文件 %s 没发出去：%s", f.name, e)
+                    self.qq.send_private(s.qq_owner, f"（文件 {f.name} 没发出去）")
         finally:
             self.qq.busy = False
 

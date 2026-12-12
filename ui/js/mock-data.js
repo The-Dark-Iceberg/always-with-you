@@ -72,7 +72,7 @@ window.MOCK = {
       quietFrom: "23:30", quietTo: "08:00", proactiveMax: 5,
       fullAccess: true, helperWhy: "", helperModel: "gemini-4-neon-low",
       agyModels: [{ id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" }, { id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" }, { id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" }],
-      helper: { busy: true, task: "用 krea-aurora 画：她陪主人熬夜写代码，竖图 2MP", seconds: 42, steps: [], last: {} } },
+      helper: { busy: true, task: "画一张傍晚阳台风景插画，竖图 2MP", seconds: 42, steps: [], last: {} } },
     group: { enabled: true, persona: "", brain: "", dailyLimit: 50, cooldown: 20, stickers: false, digest: true, groups: ["123456789"], lastError: "",
       dir: "C:\\Users\\me\\AppData\\Local\\AlwaysWithYou\\groups", customDir: false, keepMonths: 3, maxFacts: 40, receiveImages: false, poke: false, sendImages: false, commands: true,
       style: true, readLinks: true, readLimit: 20000 },

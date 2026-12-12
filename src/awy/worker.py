@@ -35,14 +35,18 @@ MAX_NUDGES = 2
 MAX_TASKS_PER_SESSION = 8        # 一个会话做满几件就换新的
 MAX_CONTEXT_TOKENS = 200_000     # 或者上下文用到这么多
 MAX_IMAGES = 4                   # 一件事最多发几张图
+MAX_FILES = 4                    # 一件事最多发回几份文件
+MAX_ATTACHMENTS = 8              # 一次任务最多附上几个主人发来的附件
 MAX_TASK_CHARS = 3000
 
 DONE = re.compile(r"\[完成\]")
 FAIL = re.compile(r"\[没做成(?:[:：]\s*([^\]\n]{0,300}))?\]")
 IMAGE = re.compile(r"\[本机图片[:：]\s*([^\]\n]{1,300})\]")
-REF = re.compile(r"图#(\d{1,6})(?!\d)")   # 任务里提到主人发的第几张图（图#12）；用 # 免得和「出图2张」搞混
-INBOX_KEEP_DAYS = 7              # 主人发的原图留几天（给助手图生图用）
-INBOX_MAX = 60                   # 最多留几张
+FILE = re.compile(r"\[本机文件[:：]\s*([^\]\n]{1,300})\]")
+REF = re.compile(r"(图|文件|视频|语音)#(\d{1,6})(?!\d)")   # 任务里提到主人发的附件（图#12、文件#3、视频#4、语音#5）
+KIND_TAG = {"image": "图", "file": "文件", "video": "视频", "audio": "语音"}
+INBOX_KEEP_DAYS = 7              # 主人发来的附件缓存留几天（自动滚动清理）
+INBOX_MAX = 60                   # 最多留几条记录
 AGY_SKILLS_CONFIG = Path.home() / ".gemini" / "config" / "skills.json"   # Antigravity 认哪些技能文件夹（用户自己设的）
 MAX_SKILLS = 15
 
@@ -53,7 +57,7 @@ WORKER_GUIDE = """# 你是「助手」
 
 ## 可以做
 - 读写文件、运行命令、使用这台电脑上装好的技能（画图、图生图之类：先读技能说明再做）。
-- 任务里提到「图#编号」（主人在 QQ 上发的图）时，程序会在任务后面附上原图文件的完整路径。只用附上的这些文件，别去翻别的聊天图片。
+- 任务里提到「图#编号」「文件#编号」「视频#编号」「语音#编号」（主人在 QQ 上发来的附件）时，程序会按需下载并在任务后面附上本机文件的完整路径。只用附上的这些文件，别去翻别的聊天文件。
 
 ## 规矩
 - 删除、覆盖、改动原有文件：任务里没明确要你做的，不做；拿不准就不做，在汇报里说需要主人确认什么。
@@ -67,23 +71,25 @@ WORKER_GUIDE = """# 你是「助手」
 做完后写：
 [汇报] 一两句话：做了什么、结果怎样（画图写上画风/技能、提示词要点、种子、尺寸）
 每张要发给主人的图片单独一行：[本机图片:完整路径]
+每份要发给主人的其他文件（文档、PDF、表格、压缩包、视频等）单独一行：[本机文件:完整路径]
 最后一行写 [完成]；没做成就写 [没做成:原因]。
 """
 
-TASK_TAIL = "\n\n（做完后按说明里的格式汇报：[汇报] …、每张图一行 [本机图片:完整路径]、最后一行 [完成] 或 [没做成:原因]。）"
+TASK_TAIL = "\n\n（做完后按说明里的格式汇报：[汇报] …、每张图一行 [本机图片:完整路径]、每份文件一行 [本机文件:完整路径]、最后一行 [完成] 或 [没做成:原因]。）"
 NUDGE = "（程序问一句：刚才那件事做完了吗？做完了按格式汇报，最后一行 [完成]；还在跑就等它跑完再汇报；做不了就写 [没做成:原因]。）"
 
 
 def parse_report(text: str) -> dict:
-    """助手说的话 → {done, ok, reason, images, summary}。done：写了 [完成] 或 [没做成]。"""
+    """助手说的话 → {done, ok, reason, images, files, summary}。done：写了 [完成] 或 [没做成]。"""
     fail = FAIL.search(text)
     done = bool(fail) or bool(DONE.search(text))
     images = [m.group(1).strip().strip('"').strip("'").strip("`") for m in IMAGE.finditer(text)]
+    files = [m.group(1).strip().strip('"').strip("'").strip("`") for m in FILE.finditer(text)]
     body = text.split("[汇报]", 1)[1] if "[汇报]" in text else text
-    summary = FAIL.sub("", DONE.sub("", IMAGE.sub("", body))).strip()
+    summary = FAIL.sub("", DONE.sub("", FILE.sub("", IMAGE.sub("", body)))).strip()
     summary = re.sub(r"\n{3,}", "\n\n", summary)[:1500]
     return {"done": done, "ok": done and not fail, "reason": ((fail.group(1) or "").strip() if fail else ""),
-            "images": images[:MAX_IMAGES], "summary": summary}
+            "images": images[:MAX_IMAGES], "files": files[:MAX_FILES], "summary": summary}
 
 
 _skills_cache: dict = {"at": 0.0, "list": []}
@@ -122,14 +128,37 @@ def agy_skills() -> list[tuple[str, str]]:
     return out
 
 
+def format_size(size: int) -> str:
+    if size <= 0:
+        return ""
+    if size < 1024:
+        return f"{size}B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.0f}KB"
+    return f"{size / (1024 * 1024):.1f}MB"
+
+
+def attachment_label(kind: str, n: int, name: str = "", size: int = 0) -> str:
+    """给聊天 AI 看的轻量占位标签：[图#1]、[文件#3: 报告.pdf (2.4MB)]、[视频#4]、[语音#5]。"""
+    tag = KIND_TAG.get(kind, "文件")
+    sz = format_size(size)
+    if kind == "file" and name:
+        return f"[{tag}#{n}: {name} ({sz})]" if sz else f"[{tag}#{n}: {name}]"
+    if sz and kind in ("file", "video"):
+        return f"[{tag}#{n} ({sz})]"
+    return f"[{tag}#{n}]"
+
+
 class Inbox:
-    """主人在 QQ 私聊发的原图（助手开着时才存），给助手图生图用：agents/qq/inbox/<编号>.<后缀> + index.json。
-    给她看的那份是缩小的 JPEG（省额度）；这里存原样的（PNG / JPEG / WebP 原样，别的格式转成 PNG）。
-    编号一直往上加；超过 INBOX_KEEP_DAYS 天或多于 INBOX_MAX 张的删掉。只在本机，不进备份、不上传。"""
+    """主人在 QQ 私聊发来的附件（助手开着时才登记）：agents/qq/inbox/<编号>.<后缀> + index.json。
+    - 图片（add）：另存原图（PNG / JPEG / WebP 原样，别的转 PNG），给图生图用；
+    - 文件 / 视频 / 语音（register）：发来时完全不下载，只记元数据；真正交给助手时才由 fetcher 按需下载。
+    编号一直往上加；超过 INBOX_KEEP_DAYS 天或多于 INBOX_MAX 条的连同本地文件一起删掉。只在本机，不进备份、不上传。"""
 
     def __init__(self, folder: Path | None = None) -> None:
         self._folder = folder
         self._lock = threading.Lock()
+        self.fetcher: Callable[[dict, Path, int], Path | None] | None = None
 
     @property
     def folder(self) -> Path:
@@ -150,8 +179,8 @@ class Inbox:
         tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.folder / "index.json")
 
-    def add(self, raw: bytes) -> int | None:
-        """存一张，返回编号；打不开的图返回 None。"""
+    def add(self, raw: bytes, msg_id: str = "") -> int | None:
+        """存一张原图，返回编号；打不开的图返回 None。"""
         from PIL import Image
         try:
             im = Image.open(io.BytesIO(raw))
@@ -170,11 +199,58 @@ class Inbox:
             n = int(d.get("next") or 1)
             self.folder.mkdir(parents=True, exist_ok=True)
             (self.folder / f"{n}{ext}").write_bytes(data)
-            d["items"][str(n)] = {"file": f"{n}{ext}", "ts": time.time()}
+            rec: dict[str, Any] = {"kind": "image", "file": f"{n}{ext}", "ts": time.time()}
+            if msg_id:
+                rec["msg_id"] = str(msg_id)
+            d["items"][str(n)] = rec
             d["next"] = n + 1
             self._prune(d)
             self._save(d)
         return n
+
+    def register(self, kind: str, *, name: str = "", size: int = 0, file_id: str = "",
+                 file_ref: str = "", url: str = "", local_hint: str = "", msg_id: str = "") -> int:
+        """登记一个文件 / 视频 / 语音（不下载！真正交给助手时再按需下载），返回编号。"""
+        rec: dict[str, Any] = {"kind": kind if kind in KIND_TAG else "file", "ts": time.time()}
+        if name:
+            rec["name"] = str(name)[:160]
+        if size and size > 0:
+            rec["size"] = int(size)
+        if file_id:
+            rec["file_id"] = str(file_id)
+        if file_ref:
+            rec["file_ref"] = str(file_ref)
+        if url:
+            rec["url"] = str(url)
+        if local_hint:
+            rec["local_hint"] = str(local_hint)
+        if msg_id:
+            rec["msg_id"] = str(msg_id)
+        with self._lock:
+            d = self._load()
+            n = int(d.get("next") or 1)
+            d["items"][str(n)] = rec
+            d["next"] = n + 1
+            self._prune(d)
+            self._save(d)
+        return n
+
+    def by_message(self, msg_id: str) -> list[str]:
+        """某条 QQ 消息里登记过的附件（供引用消息时提示给聊天的她），例如 ['文件#3（方案.pdf）']。"""
+        mid = str(msg_id or "").strip()
+        if not mid:
+            return []
+        with self._lock:
+            items = self._load()["items"]
+        out: list[str] = []
+        for k in sorted(items, key=lambda x: int(x)):
+            it = items[k]
+            if str(it.get("msg_id") or "") != mid:
+                continue
+            tag = KIND_TAG.get(str(it.get("kind") or "image"), "文件")
+            name = str(it.get("name") or "")
+            out.append(f"{tag}#{k}（{name}）" if name else f"{tag}#{k}")
+        return out
 
     def _prune(self, d: dict) -> None:
         cutoff = time.time() - INBOX_KEEP_DAYS * 86400
@@ -189,7 +265,7 @@ class Inbox:
                 try:
                     f.unlink()
                 except OSError as e:
-                    log.warning("旧图 %s 没删掉：%s", name, e)
+                    log.warning("旧附件 %s 没删掉：%s", name, e)
 
     def prune(self) -> None:
         """每天清一次过期的（Core 的清理循环调）。"""
@@ -203,19 +279,62 @@ class Inbox:
         item = self._load()["items"].get(str(n))
         if not item:
             return None
-        f = self.folder / str(item.get("file") or "")
+        fname = str(item.get("file") or "")
+        if not fname:
+            return None
+        f = self.folder / fname
         return f.resolve() if f.is_file() and f.parent == self.folder else None
 
+    def resolve(self, n: int) -> tuple[Path | None, str, str]:
+        """拿到编号 n 的本机路径；还没下载的按需调用 fetcher 下载。返回 (路径, 原文件名, 失败原因)。"""
+        with self._lock:
+            item = self._load()["items"].get(str(n))
+            item = dict(item) if isinstance(item, dict) else None
+        if not item:
+            return None, "", "找不到了（可能已经过期删掉）"
+        orig_name = str(item.get("name") or "")
+        fname = str(item.get("file") or "")
+        if fname:
+            f = self.folder / fname
+            if f.is_file() and f.parent == self.folder:
+                return f.resolve(), orig_name, ""
+        if self.fetcher is None:
+            return None, orig_name, "还没下载且未连接下载通道"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            got = self.fetcher(item, self.folder, n)
+        except Exception as e:  # noqa: BLE001
+            log.warning("按需下载附件 #%d 失败：%s", n, e)
+            got = None
+        if got is None or not got.is_file() or got.resolve().parent != self.folder.resolve():
+            return None, orig_name, "下载失败（文件或视频链接可能已过期，请让主人重新发一下）"
+        with self._lock:
+            d = self._load()
+            if str(n) in d["items"]:
+                d["items"][str(n)]["file"] = got.name
+                self._save(d)
+        return got.resolve(), orig_name, ""
+
     def attach(self, task: str) -> str:
-        """任务里的「图#编号」→ 在后面附上原图的完整路径（助手只用这些）。没提到就原样返回。"""
-        nums = list(dict.fromkeys(int(m.group(1)) for m in REF.finditer(task)))
-        if not nums:
+        """任务里的「图#编号 / 文件#编号 / 视频#编号 / 语音#编号」→ 附上本机完整路径（未下载的此刻按需下载）。"""
+        refs: list[tuple[str, int]] = []
+        seen: set[int] = set()
+        for m in REF.finditer(task):
+            n = int(m.group(2))
+            if n not in seen:
+                seen.add(n)
+                refs.append((m.group(1), n))
+        if not refs:
             return task
         lines = []
-        for n in nums[:MAX_IMAGES]:
-            f = self.path(n)
-            lines.append(f"- 图#{n}：{f}" if f else f"- 图#{n}：找不到了（可能已经过期删掉），做不了就说")
-        return task + "\n\n（程序附上任务里提到的主人发的图，原图文件：\n" + "\n".join(lines) + "\n只用这些文件。）"
+        for tag, n in refs[:MAX_ATTACHMENTS]:
+            f, orig_name, err = self.resolve(n)
+            if f:
+                note = f"（原文件名：{orig_name}）" if orig_name else ""
+                lines.append(f"- {tag}#{n}{note}：{f}")
+            else:
+                lines.append(f"- {tag}#{n}：{err}，做不了就说")
+        return task + "\n\n（程序附上任务里提到的主人发的附件，本机路径：\n" + "\n".join(lines) + "\n只用这些文件。）"
 
 
 def _make_acp(get_settings: Callable[[], Settings], exe: str) -> Any:
@@ -332,7 +451,7 @@ class Worker:
             result = self.run(task)
         except Exception as e:  # noqa: BLE001  出什么错都要转告她
             log.exception("助手做事出错")
-            result = {"done": True, "ok": False, "reason": str(e)[:200], "images": [], "summary": ""}
+            result = {"done": True, "ok": False, "reason": str(e)[:200], "images": [], "files": [], "summary": ""}
         with self._state:
             self.busy = False
         self.last = {"task": task[:80], "ok": result["ok"], "reason": result.get("reason", ""),
@@ -393,10 +512,8 @@ class Worker:
                 self._retire(acp)
             if acp.session and (acp.proc is None or acp.proc.poll() is not None):
                 self._retire(acp)    # agy 退出了：旧会话接不上，删掉重开
-            if not acp.session:
-                acp.new_session()
-            else:
-                acp.apply_model()
+            from awy.chat import is_acp_auth_error
+            prompt_text = self.inbox.attach(task) + TASK_TAIL
             texts: list[str] = []
 
             def on_event(ev: dict) -> None:
@@ -406,10 +523,31 @@ class Worker:
                     self.steps.append(ev["text"])
 
             t0 = time.time()
-            acp.tasks += 1
-            r = acp._request("session/prompt", {"sessionId": acp.session,
-                                                "prompt": [{"type": "text", "text": self.inbox.attach(task) + TASK_TAIL}]},
-                             TASK_TIMEOUT, on_event=on_event)
+            r: dict = {}
+            for attempt in range(2):
+                try:
+                    if not acp.session:
+                        acp.new_session()
+                    else:
+                        acp.apply_model()
+                except Exception as e:
+                    if attempt == 0 and is_acp_auth_error(e, from_rpc=True):
+                        log.warning("助手 agy acp 建会话凭证失效（401 UNAUTHENTICATED），重启进程并重试一次")
+                        self._retire(acp)
+                        continue
+                    raise
+                acp.tasks += 1
+                r = acp._request("session/prompt", {"sessionId": acp.session,
+                                                    "prompt": [{"type": "text", "text": prompt_text}]},
+                                 TASK_TIMEOUT, on_event=on_event)
+                if attempt == 0 and (
+                    is_acp_auth_error("".join(texts)) or is_acp_auth_error(r.get("error"), from_rpc=True)
+                ):
+                    log.warning("助手 agy acp 凭证失效（401 UNAUTHENTICATED），重启进程并重试一次")
+                    self._retire(acp)
+                    texts.clear()
+                    continue
+                break
             if "error" in r:
                 return self._give_up(acp, f"助手出错：{str(r['error'])[:200]}", texts)
             nudges = 0
@@ -449,4 +587,4 @@ class Worker:
         except Exception as e:  # noqa: BLE001
             log.warning("助手会话没收拾干净：%s", e)
         rep = parse_report("".join(texts))
-        return {"done": True, "ok": False, "reason": reason, "images": rep["images"], "summary": rep["summary"]}
+        return {"done": True, "ok": False, "reason": reason, "images": rep["images"], "files": rep["files"], "summary": rep["summary"]}

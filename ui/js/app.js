@@ -1191,25 +1191,30 @@
         '<label class="small">' + T("画风参数（--style，可不填）") + inp("qqp-style-" + i, p.style, "") + "</label>" +
         '<label class="small">' + T("角色 LoRA（提到角色名时自动带，可不填）") + inp("qqp-lora-" + i, p.lora, "") + "</label>" +
         '<label class="small preset-check"><input type="checkbox" id="qqp-hires-' + i + '"' + (p.hires ? " checked" : "") + "> " + T("放大精修（先出一半尺寸再放大，更清楚）") + "</label>" +
+        '<label class="small preset-check"><input type="checkbox" id="qqp-standalone-' + i + '"' + (p.standalone ? " checked" : "") + "> " + T("不依赖 ComfyUI（独立脚本，原话直出，支持附带或引用参考图）") + "</label>" +
+        '<label class="small preset-check"><input type="checkbox" id="qqp-everyone-' + i + '"' + (p.everyone ? " checked" : "") + "> " + T("群里所有人都能用（不限白名单，仍受每人每天上限限制）") + "</label>" +
         '</div><div class="avatar-row"><button class="btn quiet" data-act="qqp-del" data-i="' + i + '">' + ico("close") + T("删掉这条") + "</button></div></div>";
     });
     h += '<div class="avatar-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qqp-add">' + ico("spark") + T("加一条") + "</button>" +
       '<button class="btn primary" data-sketch data-act="qqp-save">' + ico("check") + T("保存指令表") + "</button>" +
       '<button class="btn quiet" data-act="qqp-cancel">' + T("不改了") + "</button></div>" +
-      '<p class="small cmd-note">' + T("出图脚本要是 krea_gen.py 这一类（认 --prompt-file、--mp 这些参数）。路径都写技能文件夹里的相对路径；技能文件夹在下面「出图程序和规矩」里看。") + "</p></div>";
+      '<p class="small cmd-note">' + T("出图脚本需要支持 --prompt-file、--mp 等约定参数（独立引擎支持 --ref-image）。路径都写技能文件夹里的相对路径；技能文件夹在下面「出图程序和规矩」里看。") + "</p></div>";
     return h;
   }
   function presetCollect() {
     return drawDraft.map(function (p, i) {
       var v = function (k) { var el = document.getElementById("qqp-" + k + "-" + i); return el ? el.value.trim() : ""; };
       var hi = document.getElementById("qqp-hires-" + i);
+      var sa = document.getElementById("qqp-standalone-" + i);
+      var ev = document.getElementById("qqp-everyone-" + i);
       return { cmd: v("cmd"), name: v("name"), script: v("script"), guide: v("guide"), section: v("section"), style: v("style"),
-        lora: v("lora"), hires: !!(hi && hi.checked), on: p.on !== false };
+        lora: v("lora"), hires: !!(hi && hi.checked), standalone: !!(sa && sa.checked), everyone: !!(ev && ev.checked), on: p.on !== false };
     });
   }
   function presetPlain(list) {   // 去掉界面用的 files，只留存进设置的那些
     return list.map(function (p) {
-      return { cmd: p.cmd, name: p.name, script: p.script, guide: p.guide, section: p.section, style: p.style, lora: p.lora, hires: !!p.hires, on: p.on !== false };
+      return { cmd: p.cmd, name: p.name, script: p.script, guide: p.guide, section: p.section, style: p.style, lora: p.lora,
+        hires: !!p.hires, standalone: !!p.standalone, everyone: !!p.everyone, on: p.on !== false };
     });
   }
   function qqCommandsBox(st) {
@@ -1245,8 +1250,11 @@
     var list = drawDraft || d.presets || [];
     drawBody += list.length ? cmdRows(list.map(function (p, i) {
       var f = p.files || {}, warn = drawDraft ? "" : (f.script === false ? T("没找到出图脚本") : f.guide === false ? T("没找到写法说明") : "");
+      var tags = [];
+      if (p.standalone) tags.push(T("独立引擎"));
+      if (p.everyone) tags.push(T("全群可用"));
       return ["/" + esc(p.cmd || "?") + ' <span class="cmd-arg">' + T("描述") + "</span>",
-        esc(p.name || "") + (warn ? ' <span class="cmd-bad">' + warn + "</span>" : ""),
+        esc(p.name || "") + (tags.length ? ' <span class="cmd-pill on">' + tags.join(" · ") + "</span>" : "") + (warn ? ' <span class="cmd-bad">' + warn + "</span>" : ""),
         drawDraft ? "" : sw("qqp-on-" + i, p.on !== false, "")];
     })) : '<p class="small cmd-note">' + T("还没有画图指令。点下面「编辑指令表」加一条：选你电脑上的出图脚本和写法说明。") + "</p>";
     drawBody += '<p class="small cmd-note">' + T("全是文生图，例如：/指令名 傍晚阳台上吃冰淇淋的女孩。只用指令后面这句话，不看聊天；想结合聊天、或者图生图，在私聊里直接跟她说（要开着助手）。") + "</p>";
@@ -1265,7 +1273,7 @@
     drawBody += '<details class="stk-box cmd-more"><summary>' + T("出图程序和规矩") + "</summary>" +
       '<p class="small">' + T("一次只画一张：正在画（或你在电脑上用 ComfyUI 出图）时，新的画图指令一律不接，会回一句「正在画别的」，不排队。只发最终成图的原图，底图留在电脑上。按 QQ 号算次数，第二天重新算，没画成的不算。") + "</p>" +
       (d.skillsDir ? '<p class="small">' + T("出图 Skill：") + '<span class="mono">' + esc(d.skillsDir) + "</span></p>" :
-        off(T("没找到你的出图 Skill（要有 krea-turbe 的出图脚本）。"))) +
+        off(T("没找到技能文件夹（可以在下面「换文件夹」里指定）。"))) +
       (d.python ? "" : off(T("没找到 Python：出图脚本要用电脑上装的 Python 运行。"))) +
       '<div class="avatar-row qq-nc-row"><button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-draw-skills">' + ico("folder") + T("换文件夹") + "</button>" +
       (d.customSkillsDir ? '<button class="btn quiet" data-sketch data-sketch-tone="soft" data-act="qq-draw-skills-reset">' + ico("undo") + T("用默认位置") + "</button>" : "") + "</div>" +
@@ -1399,7 +1407,7 @@
       if (act === "qqp-edit") drawDraft = presetPlain(dd.presets || []);
       else if (act === "qqp-cancel") drawDraft = null;
       else drawDraft = presetCollect();
-      if (act === "qqp-add") drawDraft.push({ cmd: "", name: "", script: "", guide: "", section: "", style: "", lora: "", hires: false, on: true });
+      if (act === "qqp-add") drawDraft.push({ cmd: "", name: "", script: "", guide: "", section: "", style: "", lora: "", hires: false, standalone: false, everyone: false, on: true });
       if (act === "qqp-del") drawDraft.splice(parseInt(b.getAttribute("data-i"), 10), 1);
       if (act === "qqp-save") {
         var send = drawDraft;

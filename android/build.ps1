@@ -2,8 +2,8 @@
 # 签名钥匙放在 %USERPROFILE%\.awy\awyread-signing.p12（不在仓库里，也不在 build 里，删 build 不会丢）。
 # 钥匙换了就没法覆盖安装旧版本（只能先卸载，授权要重新给），所以这个文件要保管好。
 param(
-    [string]$AndroidSdk = 'D:\android\sdk',
-    [string]$AndroidStudio = 'D:\android\android studio',
+    [string]$AndroidSdk = $(if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }),
+    [string]$AndroidStudio = (Join-Path $env:ProgramFiles 'Android\Android Studio'),
     [string]$Keystore = (Join-Path $env:USERPROFILE '.awy\awyread-signing.p12')
 )
 

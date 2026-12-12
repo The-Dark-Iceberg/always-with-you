@@ -250,11 +250,11 @@ def test_only_real_lan_adapters_count(monkeypatch):
     fake_addrs = {
         "WLAN": [addr("10.20.30.40", "255.252.0.0")],
         "本地连接* 2": [addr("192.168.137.1", "255.255.255.0")],          # Windows 移动热点：真实无线网卡
-        "Radmin VPN": [addr("26.133.170.246", "255.0.0.0")],
-        "ZeroTier One [abc]": [addr("10.252.205.238", "255.255.255.0")],
-        "wintun": [addr("10.0.0.33", "255.255.255.0")],
-        "VMware Network Adapter VMnet8": [addr("192.168.23.1", "255.255.255.0")],
-        "以太网": [addr("169.254.104.124", "255.255.0.0")],
+        "Radmin VPN": [addr("26.1.2.4", "255.0.0.0")],
+        "ZeroTier One [abc]": [addr("10.200.0.2", "255.255.255.0")],
+        "wintun": [addr("10.0.0.2", "255.255.255.0")],
+        "VMware Network Adapter VMnet8": [addr("192.168.56.1", "255.255.255.0")],
+        "以太网": [addr("169.254.1.2", "255.255.0.0")],
     }
     up = {k: NS(isup=True) for k in fake_addrs}
     import psutil
@@ -265,7 +265,7 @@ def test_only_real_lan_adapters_count(monkeypatch):
     assert phone.is_lan_client("10.20.29.15")          # 同一个 Wi-Fi 里的手机
     assert phone.is_lan_client("192.168.137.23")         # 连电脑热点的手机
     assert phone.is_lan_client("127.0.0.1")
-    for bad in ("10.252.205.9", "26.1.2.3", "10.0.0.5", "192.168.23.7", "8.8.8.8", "testclient", ""):
+    for bad in ("10.200.0.9", "26.1.2.3", "10.0.0.5", "192.168.56.7", "8.8.8.8", "testclient", ""):
         assert not phone.is_lan_client(bad), bad
     assert ipaddress.ip_address("10.20.29.15") in phone.lan_networks()[0].network
 

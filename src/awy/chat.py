@@ -133,6 +133,7 @@ def web_label(update: dict) -> str | None:
 EXTRA_KEEP = 1500                   # QQ 转发的聊天记录：存进聊天记录只留这么多字（这一轮她看的是全文）
 CONTEXT_REFRESH_SECONDS = 30 * 60   # 同一个会话聊得久了（「今天」的内容变了），隔 30 分钟再附一次最新记忆
 ACP_SESSION_MAX_TURNS = 30          # 一个 Antigravity 会话最多聊几轮就换新的（新会话会带上记忆和最近的对话）
+ACP_IDLE_TIMEOUT = 15 * 60          # agy acp 闲置超过 15 分钟自动退出，释放子进程并避免旧登录态长期驻留
 RECENT_DIALOG_MESSAGES = 12         # 换新会话时带上最近多少条对话
 
 
@@ -773,13 +774,92 @@ def _read_openai_stream(r: httpx.Response) -> Iterator[tuple[str, Any]]:
 
 
 # ---- ACP（Antigravity）------------------------------------------------------------------
+def is_acp_auth_error(text: Any, *, from_rpc: bool = False) -> bool:
+    """判断 agy acp 返回的是不是常驻进程 OAuth 2 凭证过期（401 UNAUTHENTICATED）。
+    常驻 agy acp 进程挂机数小时后偶尔会吐出 `⚠ UNAUTHENTICATED (code 401): ...`，且进程本身不退出；
+    杀掉旧进程并重启一个新 agy acp 即可重新加载有效凭证。
+    from_rpc=False 时要求整段文本以 ⚠ 或 UNAUTHENTICATED 开头，避免正常聊到 401 报错时误判重试。"""
+    s = str(text or "").strip()
+    if not s or len(s) > 1500:
+        return False
+    low = s.lower()
+    if "unauthenticated" not in low:
+        return False
+    if "401" not in low and "invalid authentication credentials" not in low:
+        return False
+    if from_rpc:
+        return True
+    return s.startswith(("⚠", "UNAUTHENTICATED", "Unauthenticated"))
+
+
+def _may_be_acp_auth_prefix(buf: str) -> bool:
+    """流式输出首段检测：只要还可能是 401 报错前缀就先暂存，一旦排除立刻放行（正常回复零延迟）。"""
+    s = buf.lstrip()
+    if not s:
+        return True
+    if len(s) > 1500:
+        return False
+    if s.startswith("⚠"):
+        rest = s[1:].lstrip()
+        if not rest:
+            return True
+        return any(p.startswith(rest) or rest.startswith(p) for p in ("UNAUTHENTICATED", "Unauthenticated"))
+    return any(p.startswith(s) or s.startswith(p) for p in ("UNAUTHENTICATED", "Unauthenticated"))
+
+
+def _terminate_proc_tree(proc: Any) -> None:
+    """结束子进程及其派生的全部 MCP 子进程，避免残留常驻后台进程。"""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:  # noqa: BLE001
+        pass
+
+    pid = getattr(proc, "pid", None)
+    if isinstance(pid, int) and pid > 0:
+        try:
+            import psutil
+            parent = psutil.Process(pid)
+            children = parent.children(recursive=True)
+            for child in children:
+                try:
+                    child.terminate()
+                except psutil.Error:
+                    pass
+            try:
+                parent.terminate()
+            except psutil.Error:
+                pass
+            _gone, alive = psutil.wait_procs([*children, parent], timeout=3.0)
+            for p in alive:
+                try:
+                    p.kill()
+                except psutil.Error:
+                    pass
+            return
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class AcpBrain:
-    """一个常驻的 `agy acp` 进程 + 一个会话。断了就重启。"""
+    """一个按需启动、闲置自动回收的 `agy acp` 进程 + 会话。"""
 
     name = "antigravity"
 
     def __init__(self, exe: str, settings: Settings, ops: ReadOps | None = None,
-                 workdir_name: str = "antigravity", guide: str = COMPANION_GUIDE) -> None:
+                 workdir_name: str = "antigravity", guide: str = COMPANION_GUIDE,
+                 idle_timeout: float = ACP_IDLE_TIMEOUT) -> None:
         """workdir_name / guide：群聊 Bot 用自己的文件夹和说明（groupbot.py，不接个人记忆）。"""
         self.exe = exe
         self.settings = settings
@@ -799,6 +879,75 @@ class AcpBrain:
         self.images_ok: bool | None = None   # 能不能收图片：启动时 agy 自己说（promptCapabilities.image）；没启动过 = 不知道
         self.extra_guide: Any = lambda: ""   # QQ 上的回复方式（ChatService 设置）
         self._guide_sent = ""        # 这个会话里已经告诉过它的版本（变了才再说一次）
+        self._idle_timeout = float(idle_timeout)
+        self._last_used = 0.0
+        self._busy_count = 0
+        self._idle_timer: threading.Timer | None = None
+        self._timer_lock = threading.Lock()
+
+    def _touch(self) -> None:
+        """记录最近一次活跃时间，并在进程存活时刷新闲置回收定时器。"""
+        self._last_used = time.monotonic()
+        if getattr(self, "proc", None) is not None:
+            self._arm_idle_timer()
+
+    def _cancel_idle_timer(self) -> None:
+        tlock = getattr(self, "_timer_lock", None)
+        if tlock is None:
+            timer = getattr(self, "_idle_timer", None)
+            if timer is not None:
+                timer.cancel()
+            self._idle_timer = None
+            return
+        with tlock:
+            timer = getattr(self, "_idle_timer", None)
+            if timer is not None:
+                timer.cancel()
+            self._idle_timer = None
+
+    def _arm_idle_timer(self, delay: float | None = None) -> None:
+        timeout = float(getattr(self, "_idle_timeout", ACP_IDLE_TIMEOUT))
+        if timeout <= 0:
+            return
+        wait_s = max(0.05, timeout if delay is None else delay)
+        tlock = getattr(self, "_timer_lock", None)
+        if tlock is None:
+            tlock = threading.Lock()
+            self._timer_lock = tlock
+        with tlock:
+            old = getattr(self, "_idle_timer", None)
+            if old is not None:
+                old.cancel()
+            timer = threading.Timer(wait_s, self._on_idle_timeout)
+            timer.daemon = True
+            timer.name = "agy-idle-reaper"
+            self._idle_timer = timer
+            timer.start()
+
+    def _on_idle_timeout(self) -> None:
+        """闲置超过阈值时主动结束 agy acp 进程树，下次消息到来再自动重启。"""
+        timeout = float(getattr(self, "_idle_timeout", ACP_IDLE_TIMEOUT))
+        if timeout <= 0:
+            return
+        if not self._lock.acquire(blocking=False):
+            self._arm_idle_timer(min(timeout, 60.0))
+            return
+        try:
+            proc = getattr(self, "proc", None)
+            if proc is None or proc.poll() is not None:
+                self._cancel_idle_timer()
+                return
+            if getattr(self, "_busy_count", 0) > 0:
+                self._arm_idle_timer(min(timeout, 60.0))
+                return
+            idle = time.monotonic() - float(getattr(self, "_last_used", 0.0))
+            if idle + 1e-6 < timeout:
+                self._arm_idle_timer(max(0.05, timeout - idle))
+                return
+            log.info("agy acp 闲置已超过 %.1f 分钟，自动结束进程以释放资源并同步最新账号状态", idle / 60.0)
+            self._restart_proc()
+        finally:
+            self._lock.release()
 
     # -- 进程与收发 --
     def _start(self) -> None:
@@ -809,12 +958,15 @@ class AcpBrain:
         self.q = queue.Queue()
         threading.Thread(target=self._read, args=(self.proc, self.q), daemon=True).start()
         self.session = None
+        self._touch()
         r = self._request("initialize", {"protocolVersion": 1, "clientCapabilities": {
             "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, 60)
         if "error" in r:
+            self._restart_proc()
             raise RuntimeError(f"agy 初始化失败：{r['error']}")
         caps = ((r.get("result") or {}).get("agentCapabilities") or {}).get("promptCapabilities") or {}
         self.images_ok = bool(caps.get("image"))
+        self._touch()
 
     @staticmethod
     def _read(proc: subprocess.Popen, q: queue.Queue) -> None:
@@ -833,23 +985,30 @@ class AcpBrain:
         self.proc.stdin.flush()
 
     def _request(self, method: str, params: dict, timeout: float, on_event: Any = None) -> dict:
-        self._id += 1
-        rid = self._id
-        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            try:
-                m = self.q.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            if m.get("_eof"):
-                return {"error": "agy 进程退出了"}
-            if m.get("id") == rid and ("result" in m or "error" in m):
-                return m
-            self._handle(m, on_event)
-        return {"error": f"等待 {method} 超时"}
+        self._busy_count = getattr(self, "_busy_count", 0) + 1
+        self._touch()
+        try:
+            self._id += 1
+            rid = self._id
+            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                try:
+                    m = self.q.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if m.get("_eof"):
+                    return {"error": "agy 进程退出了"}
+                if m.get("id") == rid and ("result" in m or "error" in m):
+                    return m
+                self._handle(m, on_event)
+            return {"error": f"等待 {method} 超时"}
+        finally:
+            self._busy_count = max(0, getattr(self, "_busy_count", 1) - 1)
+            self._touch()
 
     def _handle(self, m: dict, on_event: Any) -> None:
+        self._last_used = time.monotonic()
         meth = m.get("method")
         if meth == "session/update" and on_event:
             u = m.get("params", {}).get("update", {})
@@ -970,37 +1129,70 @@ class AcpBrain:
         def work() -> None:
             with self._lock:
                 try:
-                    if self._turns >= ACP_SESSION_MAX_TURNS:
-                        self.session = None   # 聊太久了：换个新会话，免得上下文越滚越长（参考 Kizuna 的单轮折叠）
-                    self._ensure_session()
-                    self._apply_model()
-                    if images and not self.images_ok:   # 不悄悄丢图：直接告诉用户
-                        result["error"] = t("这个版本的 Antigravity 不收图片")
-                        events.put(None)
-                        return
-                    prompt = text or (IMAGE_ONLY_PROMPT if images else "")
-                    # 现在时间每轮都带上（记忆里只写日期，见 memory/context.py）
-                    prompt = "（现在时间：" + clock.now().strftime("%Y-%m-%d %H:%M") + "）\n" + prompt
-                    if time.time() - self._ctx_at > CONTEXT_REFRESH_SECONDS:
-                        # 新会话（或聊了很久）：把程序读好的记忆附在前面，AI 不用自己再去读
-                        if self.ops is not None:
-                            events.put({"type": "tool", "text": tool_label("get_user_context")})
-                            prompt = (memory_block(self.ops) + recent_dialog(history) +
-                                      "\n\n---\n用户说：" + prompt)
-                        else:
-                            prompt = "（这是新的一次对话。请先调用 awy-memory 的 get_user_context 了解用户，再回应。）\n\n" + prompt
-                        self._ctx_at = time.time()
-                    guide = self.extra_guide() or ""
-                    if guide != self._guide_sent:   # QQ 上的回复方式：新会话或开关变了才说（不每轮重复，省额度）
-                        prompt = (guide + "\n\n---\n" if guide else "（QQ 上的特殊写法已经关掉，照常回复。）\n") + prompt
-                        self._guide_sent = guide
-                    blocks = [{"type": "text", "text": prompt}] + [
-                        {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")}
-                        for raw in images or []]
-                    r = self._request("session/prompt", {"sessionId": self.session, "prompt": blocks},
-                                      600, on_event=events.put)
-                    self._turns += 1
-                    result.update(r)
+                    for attempt in range(2):
+                        if self._turns >= ACP_SESSION_MAX_TURNS:
+                            self.session = None   # 聊太久了：换个新会话，免得上下文越滚越长（参考 Kizuna 的单轮折叠）
+                        try:
+                            self._ensure_session()
+                            self._apply_model()
+                        except Exception as e:
+                            if attempt == 0 and is_acp_auth_error(e, from_rpc=True):
+                                log.warning("agy acp 建会话时凭证失效（401 UNAUTHENTICATED），重启进程并重试一次")
+                                self._restart_proc()
+                                continue
+                            raise
+                        if images and not self.images_ok:   # 不悄悄丢图：直接告诉用户
+                            result["error"] = t("这个版本的 Antigravity 不收图片")
+                            events.put(None)
+                            return
+                        prompt = text or (IMAGE_ONLY_PROMPT if images else "")
+                        # 现在时间每轮都带上（记忆里只写日期，见 memory/context.py）
+                        prompt = "（现在时间：" + clock.now().strftime("%Y-%m-%d %H:%M") + "）\n" + prompt
+                        if time.time() - self._ctx_at > CONTEXT_REFRESH_SECONDS:
+                            # 新会话（或聊了很久）：把程序读好的记忆附在前面，AI 不用自己再去读
+                            if self.ops is not None:
+                                events.put({"type": "tool", "text": tool_label("get_user_context")})
+                                prompt = (memory_block(self.ops) + recent_dialog(history) +
+                                          "\n\n---\n用户说：" + prompt)
+                            else:
+                                prompt = "（这是新的一次对话。请先调用 awy-memory 的 get_user_context 了解用户，再回应。）\n\n" + prompt
+                            self._ctx_at = time.time()
+                        guide = self.extra_guide() or ""
+                        if guide != self._guide_sent:   # QQ 上的回复方式：新会话或开关变了才说（不每轮重复，省额度）
+                            prompt = (guide + "\n\n---\n" if guide else "（QQ 上的特殊写法已经关掉，照常回复。）\n") + prompt
+                            self._guide_sent = guide
+                        blocks = [{"type": "text", "text": prompt}] + [
+                            {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")}
+                            for raw in images or []]
+                        buf: list[str] = []
+                        flushed = attempt > 0
+
+                        def emit(ev: dict) -> None:
+                            nonlocal flushed
+                            if ev.get("type") == "delta" and not flushed:
+                                buf.append(ev["text"])
+                                joined = "".join(buf)
+                                if not _may_be_acp_auth_prefix(joined):
+                                    flushed = True
+                                    events.put({"type": "delta", "text": joined})
+                                    buf.clear()
+                                return
+                            events.put(ev)
+
+                        r = self._request("session/prompt", {"sessionId": self.session, "prompt": blocks},
+                                          600, on_event=emit)
+                        joined = "".join(buf)
+                        if attempt == 0 and not flushed and (
+                            is_acp_auth_error(joined) or is_acp_auth_error(r.get("error"), from_rpc=True)
+                        ):
+                            log.warning("agy acp 凭证失效（401 UNAUTHENTICATED），重启进程并重试一次")
+                            self._restart_proc()
+                            continue
+                        if buf and not flushed:
+                            events.put({"type": "delta", "text": joined})
+                        self._turns += 1
+                        result.update(r)
+                        break
                 except Exception as e:
                     result["error"] = str(e)
                     self.session = None
@@ -1018,30 +1210,51 @@ class AcpBrain:
     def oneshot(self, prompt: str, images: list[bytes]) -> str:
         """临时开一个不带记忆工具的新会话问一句（给表情包起名用），不进聊天记录、不动正在聊的会话。"""
         with self._lock:
-            if self.proc is None or self.proc.poll() is not None:
-                self._start()
-            if images and self.images_ok is False:
-                raise RuntimeError(t("这个版本的 Antigravity 不收图片"))
-            r = self._request("session/new", {"cwd": str(self.workdir), "mcpServers": []}, 120)
-            if "error" in r:
-                raise RuntimeError(str(r["error"])[:200])
-            sid = r["result"]["sessionId"]
-            want = self.settings.antigravity_model
-            models = [m.get("modelId") for m in (r["result"].get("models") or {}).get("availableModels") or [] if isinstance(m, dict)]
-            if want and want in models:
-                self._request("session/set_model", {"sessionId": sid, "modelId": want}, 60)
-            parts: list[str] = []
-            blocks = [{"type": "text", "text": prompt}] + [
-                {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")} for raw in images]
-            r = self._request("session/prompt", {"sessionId": sid, "prompt": blocks}, 300,
-                              on_event=lambda ev: parts.append(ev["text"]) if ev.get("type") == "delta" else None)
-            if "error" in r:
-                raise RuntimeError(str(r["error"])[:200])
-            return "".join(parts)
+            for attempt in range(2):
+                if self.proc is None or self.proc.poll() is not None:
+                    self._start()
+                if images and self.images_ok is False:
+                    raise RuntimeError(t("这个版本的 Antigravity 不收图片"))
+                r = self._request("session/new", {"cwd": str(self.workdir), "mcpServers": []}, 120)
+                if "error" in r:
+                    if attempt == 0 and is_acp_auth_error(r["error"], from_rpc=True):
+                        log.warning("agy acp oneshot 建会话凭证失效（401 UNAUTHENTICATED），重启进程并重试一次")
+                        self._restart_proc()
+                        continue
+                    raise RuntimeError(str(r["error"])[:200])
+                sid = r["result"]["sessionId"]
+                want = self.settings.antigravity_model
+                models = [m.get("modelId") for m in (r["result"].get("models") or {}).get("availableModels") or [] if isinstance(m, dict)]
+                if want and want in models:
+                    self._request("session/set_model", {"sessionId": sid, "modelId": want}, 60)
+                parts: list[str] = []
+                blocks = [{"type": "text", "text": prompt}] + [
+                    {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")} for raw in images]
+                r = self._request("session/prompt", {"sessionId": sid, "prompt": blocks}, 300,
+                                  on_event=lambda ev: parts.append(ev["text"]) if ev.get("type") == "delta" else None)
+                text = "".join(parts)
+                if attempt == 0 and (is_acp_auth_error(text) or is_acp_auth_error(r.get("error"), from_rpc=True)):
+                    log.warning("agy acp oneshot 凭证失效（401 UNAUTHENTICATED），重启进程并重试一次")
+                    self._restart_proc()
+                    continue
+                if "error" in r:
+                    raise RuntimeError(str(r["error"])[:200])
+                return text
+            return ""
+
+    def _restart_proc(self) -> None:
+        """结束旧的 agy acp 进程树并清空会话（401 凭证失效或闲置超时回收时调用）。"""
+        self._cancel_idle_timer()
+        proc = getattr(self, "proc", None)
+        self.proc = None
+        self.session = None
+        sessions = getattr(self, "sessions", None)
+        if isinstance(sessions, dict):
+            sessions.clear()
+        _terminate_proc_tree(proc)
 
     def close(self) -> None:
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+        self._restart_proc()
 
 
 # ---- 调度 ----------------------------------------------------------------------------

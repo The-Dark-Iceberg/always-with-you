@@ -128,7 +128,7 @@ QQ 小号（NapCat，本机）          本程序
   私聊的合并转发：`QQBridge.handle` 记下 forward 段 → `_run` 里 `expand_forward` → `process(extra=…)` → `ChatService.send(extra=…)`
   （这一轮全给，聊天记录只存前 `EXTRA_KEEP` 字）。
 - QQ 画图（`draw.py`，决定 0018）：`QQBridge.handle`（私聊）/ `GroupBot.handle`（群）先问 `Drawer.handle`：有权限的画图指令
-  → 查「一次一张」和 ComfyUI 队列 → 后台线程 `ask_once` 写提示词 → `subprocess` 跑用户 Skill 的 `krea_gen.py`（不弹窗）
+  → 查「一次一张」和 ComfyUI 队列（独立引擎跳过）→ 后台线程 `ask_once` 写提示词 → `subprocess` 跑用户自定义的出图脚本（不弹窗）
   → 取 `_成图` 原样 base64 发回；群里的图经 `GroupBot.note_sent` 记进群聊记录。
 - 私聊的助手（`worker.py`，决定 0020，试验）：`QQBridge.deliver(allow_tasks=True)` 拿走她回复里的 `[交给助手:…]`
   → `Core._helper_task` → `Worker.submit`（一次一件）→ 后台线程在单独的 agy 会话（`antigravity-worker`，全部放行）里做，
