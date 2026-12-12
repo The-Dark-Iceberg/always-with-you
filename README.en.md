@@ -45,6 +45,7 @@ Records your day on your computer and phone → filters out private things → l
 | **Organizes** | A few times a day, a *summary* of that period goes to an AI (DeepSeek or a subscription AI) that turns it into memories: removing duplicates, spotting contradictions, and letting things fade by importance and age. Every write is logged and can be undone. |
 | **Chats** | The AI in Chat reads your memories before it speaks; say "remember…" and it writes it down. |
 | **Phone** | The AwyRead phone app sends your phone's day to the computer, encrypted, whenever both are on the same Wi-Fi, and it's organized together. |
+| **QQ** | Connect a secondary QQ account to keep chatting from your phone (same conversation as the desktop app) and let her reach out first; join groups you tick with separate per-group memory, link reading, style tuning, slash drawing/editing commands, and an optional private-chat helper. |
 
 ## How it works
 
@@ -56,7 +57,7 @@ flowchart LR
     R --> S[Summary]
     S --> O[AI organizing]
     O --> M[(Memory library<br>SQLite)]
-    M --> C[Chat]
+    M --> C[Chat · QQ]
 ```
 
 The AI only ever sees summaries and memories; raw records never leave your computer. More in [docs/原理说明.md](docs/原理说明.md) (Chinese).
@@ -70,6 +71,7 @@ The AI only ever sees summaries and memories; raw records never leave your compu
 | **Automatic masking** | Before anything is written to disk, passwords, accounts, phone numbers, ID and card numbers and keys become "[hidden]"; blocklisted apps are only recorded as "private window" |
 | **What the AI gets** | Only organized summaries (e.g. "14:00–14:45 writing code in VS Code"), never raw records |
 | **Phone transfer** | Off by default; same Wi-Fi only, real network adapters only; the pairing code never goes over the network, and data is encrypted with AES-GCM |
+| **QQ connection** | Off by default; talks to NapCat over `127.0.0.1` only; private bot answers only your main account, and the group bot can never read your private memory |
 
 The rules aren't perfect, and what they can't catch is written down too: [docs/SECURITY.md](docs/SECURITY.md).
 
@@ -89,6 +91,14 @@ The rules aren't perfect, and what they can't catch is written down too: [docs/S
 3. From then on the phone reads once an hour and sends automatically whenever it shares a Wi-Fi network with the computer.
 
 > Workplace and school Wi-Fi often stops devices from reaching each other. Pair on your home Wi-Fi instead, or connect the phone to the computer's Mobile hotspot.
+
+**QQ connection (optional, off by default)**
+
+1. Download NapCat (`NapCat.Shell.Windows.Node.zip`) and extract it to a folder; add your main QQ account as a friend from a **secondary** QQ account.
+2. In the app, open **QQ → Connection**, enter your main QQ ID, generate an access token, pick the NapCat folder, click **Turn on**, and scan the QR code with your secondary QQ account.
+3. Turn on what you need under **Private bot**, **Group bot**, **QQ tools**, and **QQ commands** (check-ins, group chat, link reading, drawing commands, or the private helper).
+
+> Third-party QQ adapters may break QQ's terms of service — **use a secondary account only**. Your computer and the app need to stay running to send and receive messages.
 
 Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 
